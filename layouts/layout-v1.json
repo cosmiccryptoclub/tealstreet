@@ -1,0 +1,277 @@
+{
+  "panelLayout": {
+    "panel_2pdwbsp0": {
+      "tabs": [
+        "aggrTicker_vbWV6Vow"
+      ],
+      "activeTab": "aggrTicker_vbWV6Vow"
+    },
+    "panel_8aHiaUZz": {
+      "tabs": [
+        "chart_default_1",
+        "equityCurve_N40zx5Ld",
+        "history_EJ4nxK07"
+      ],
+      "activeTab": "chart_default_1"
+    },
+    "panel_9waJ9v7P": {
+      "tabs": [
+        "favoriteMarkets_ASxyfMZ2"
+      ],
+      "activeTab": "favoriteMarkets_ASxyfMZ2",
+      "component": "favoriteMarkets",
+      "tabBarCollapsed": true
+    },
+    "panel_X41dr6Pn": {
+      "tabs": [
+        "margin_KKe6CgC9"
+      ],
+      "activeTab": "margin_KKe6CgC9"
+    },
+    "panel_d5xWUy3W": {
+      "tabs": [
+        "openPositions_default_1",
+        "closedPositions_CpAcZ7rF"
+      ],
+      "activeTab": "closedPositions_CpAcZ7rF"
+    },
+    "panel_hlXlTUTU": {
+      "tabs": [
+        "cli_pbpntt2v",
+        "exchangeLog_yr3eaCyJ",
+        "fills_default_1"
+      ],
+      "activeTab": "fills_default_1"
+    },
+    "panel_default_1": {
+      "tabs": [
+        "placeOrder_default_1"
+      ],
+      "activeTab": "placeOrder_default_1"
+    },
+    "panel_default_8": {
+      "tabs": [
+        "openOrders_default_1",
+        "twap_default_1",
+        "chasers_default_1"
+      ],
+      "activeTab": "openOrders_default_1"
+    },
+    "panel_default_9": {
+      "tabs": [
+        "screener_default_1",
+        "customModule_grn6bDXL"
+      ],
+      "activeTab": "customModule_grn6bDXL"
+    },
+    "panel_default_10": {
+      "tabs": [
+        "riskProfiler_default_1"
+      ],
+      "activeTab": "riskProfiler_default_1"
+    }
+  },
+  "invertedGridLayout": {
+    "panel_2pdwbsp0": {
+      "lg": {
+        "h": 29,
+        "i": "panel_2pdwbsp0",
+        "moved": false,
+        "static": false,
+        "w": 6,
+        "x": 30,
+        "y": 21
+      },
+      "md": {
+        "h": 15,
+        "i": "panel_2pdwbsp0",
+        "moved": false,
+        "static": false,
+        "w": 2,
+        "x": 17,
+        "y": 22
+      }
+    },
+    "panel_8aHiaUZz": {
+      "lg": {
+        "h": 33,
+        "i": "panel_8aHiaUZz",
+        "moved": false,
+        "static": false,
+        "w": 13,
+        "x": 7,
+        "y": 2
+      },
+      "md": {
+        "h": 15,
+        "i": "panel_8aHiaUZz",
+        "moved": false,
+        "static": false,
+        "w": 4,
+        "x": 6,
+        "y": 22
+      }
+    },
+    "panel_9waJ9v7P": {
+      "lg": {
+        "h": 2,
+        "i": "panel_9waJ9v7P",
+        "moved": false,
+        "static": false,
+        "w": 36,
+        "x": 0,
+        "y": 0
+      },
+      "md": {
+        "h": 2,
+        "i": "panel_9waJ9v7P",
+        "moved": false,
+        "static": false,
+        "w": 20,
+        "x": 0,
+        "y": 0
+      }
+    },
+    "panel_X41dr6Pn": {
+      "lg": {
+        "h": 10,
+        "i": "panel_X41dr6Pn",
+        "moved": false,
+        "static": false,
+        "w": 7,
+        "x": 0,
+        "y": 25
+      },
+      "md": {
+        "h": 10,
+        "i": "panel_X41dr6Pn",
+        "moved": false,
+        "static": false,
+        "w": 20,
+        "x": 0,
+        "y": 2
+      }
+    },
+    "panel_d5xWUy3W": {
+      "lg": {
+        "h": 15,
+        "i": "panel_d5xWUy3W",
+        "moved": false,
+        "static": false,
+        "w": 17,
+        "x": 0,
+        "y": 35
+      },
+      "md": {
+        "h": 15,
+        "i": "panel_d5xWUy3W",
+        "minH": 12,
+        "moved": false,
+        "static": false,
+        "w": 4,
+        "x": 0,
+        "y": 22
+      }
+    },
+    "panel_default_1": {
+      "lg": {
+        "h": 23,
+        "i": "panel_default_1",
+        "moved": false,
+        "static": false,
+        "w": 7,
+        "x": 0,
+        "y": 2
+      },
+      "md": {
+        "h": 10,
+        "i": "panel_default_1",
+        "moved": false,
+        "static": false,
+        "w": 20,
+        "x": 0,
+        "y": 12
+      }
+    },
+    "panel_default_10": {
+      "lg": {
+        "h": 14,
+        "i": "panel_default_10",
+        "moved": false,
+        "static": false,
+        "w": 36,
+        "x": 0,
+        "y": 50
+      },
+      "md": {
+        "h": 15,
+        "i": "panel_default_10",
+        "moved": false,
+        "static": false,
+        "w": 20,
+        "x": 0,
+        "y": 89
+      }
+    },
+    "panel_default_8": {
+      "lg": {
+        "h": 15,
+        "i": "panel_default_8",
+        "moved": false,
+        "static": false,
+        "w": 13,
+        "x": 17,
+        "y": 35
+      },
+      "md": {
+        "h": 7,
+        "i": "panel_default_8",
+        "moved": false,
+        "static": false,
+        "w": 20,
+        "x": 0,
+        "y": 37
+      }
+    },
+    "panel_default_9": {
+      "lg": {
+        "h": 19,
+        "i": "panel_default_9",
+        "moved": false,
+        "static": false,
+        "w": 16,
+        "x": 20,
+        "y": 2
+      },
+      "md": {
+        "h": 30,
+        "i": "panel_default_9",
+        "moved": false,
+        "static": false,
+        "w": 20,
+        "x": 0,
+        "y": 44
+      }
+    },
+    "panel_hlXlTUTU": {
+      "lg": {
+        "h": 14,
+        "i": "panel_hlXlTUTU",
+        "moved": false,
+        "static": false,
+        "w": 10,
+        "x": 20,
+        "y": 21
+      },
+      "md": {
+        "h": 15,
+        "i": "panel_hlXlTUTU",
+        "moved": false,
+        "static": false,
+        "w": 20,
+        "x": 0,
+        "y": 74
+      }
+    }
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "ICD": {
+    "api_version": "1.0.5",
+    "library_path": ".\\vk_swiftshader.dll"
+  },
+  "card": {
+    "text": "#ffffffa6",
+    "text2": "#ffffff8c",
+    "text3": "#ffffffd9",
+    "border": "#161621",
+    "shadow": "0 3px 6px rgb(0 0 0 / 16%), 0 3px 6px rgb(0 0 0 / 23%)",
+    "background": "#000000",
+    "headerText": "#ffffff"
+  },
+  "name": {
+    "value": "main-v1"
+  },
+  "input": {
+    "background": "#444456"
+  },
+  "table": {
+    "hover": "#3b3b4d",
+    "zebra": "#2b2b36",
+    "border": "#17171f",
+    "header": "rgba(29,29,29,0.94)",
+    "background": "#23232e"
+  },
+  "layout": {
+    "background": "#000000"
+  },
+  "slider": {
+    "rail": "#444456",
+    "track": "#91d5ff",
+    "handle": "#57a7f1",
+    "dotActive": "#8cc8ff",
+    "dotBorder": "#17171f",
+    "handleInner": "#23232e",
+    "dotBackground": "#23232e"
+  },
+  "tuning": {
+    "antdAlgorithm": "dark",
+    "tradingViewTheme": "dark",
+    "enableTradingViewTheming": true
+  },
+  "blueTabs": {
+    "ACTIVE_BACK": "#1c8eb7",
+    "INACTIVE_BACK": "#38698447",
+    "CARROT_HOVER_BACK": "#0ba7da",
+    "ACTIVE_HOVER_BORDER": "#54546e",
+    "INACTIVE_HOVER_BACK": "#87bad787"
+  },
+  "customCss": "",
+  "favorites": {
+    "star": "#3291e9",
+    "text": "rgba(255, 255, 255, 0.65)",
+    "hover": "rgba(6, 121, 158, 0.5)",
+    "background": "rgba(47, 92, 107, 0.28)"
+  },
+  "baseColors": {
+    "gray": "#000000",
+    "text1": "#0ba7da",
+    "text2": "#fa6b67",
+    "white": "#ffffff",
+    "button": "#1890ff",
+    "primary1": "#0ba7da",
+    "primary2": "#fa6b67",
+    "tertiary": "#9E9E9E",
+    "background": "#000000",
+    "foreground": "#ffffff",
+    "orderside1": "#0ba7da",
+    "orderside2": "#fa6b67",
+    "secondary1": "#FBFF14",
+    "secondary2": "#00D9FF"
+  },
+  "linkedTabs": {
+    "red": "#ff3e38",
+    "blue": "#04a4d7",
+    "pink": "#d93f8a",
+    "green": "#77ae41",
+    "orange": "#ff7701",
+    "purple": "#a13ae3",
+    "yellow": "#ffcd41"
+  },
+  "tradingView": {
+    "grid": "#363c4e65",
+    "pointer": "#9598A1",
+    "buy_body": "#0ba7da",
+    "buy_fill": "#008001c2",
+    "buy_wick": "#00a2d5",
+    "sell_body": "#fa6b67",
+    "sell_fill": "#ff000080",
+    "sell_wick": "#f46663",
+    "background": "#000000",
+    "buy_border": "#0ba7da",
+    "gradientEnd": "#272C2C",
+    "sell_border": "#fa6b67",
+    "gradientStart": "#181C27"
+  },
+  "twitterFeed": {
+    "hover": "#283542",
+    "background": "#17202a"
+  },
+  "orderSizeButtons": {
+    "text": "#ffffff",
+    "background": "#444456",
+    "hoverBorder": "#46a6ff"
+  },
+  "file_format_version": "1.0.0",
+  "_hasCustomCss": false
+}
