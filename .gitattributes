@@ -1,0 +1,7 @@
+# Normalise line endings on checkin, use native on checkout
+* text=auto
+
+# Explicitly binary
+*.png binary
+*.jpg binary
+*.gif binary
