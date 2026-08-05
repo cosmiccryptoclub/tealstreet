@@ -2,6 +2,8 @@
 
 Custom hotkey scripts and a Position Monitor module for the [Tealstreet](https://tealstreet.io) trading platform. Built for a Stream Deck XL (8×4) with `Ctrl+Alt+Shift` as the global modifier.
 
+![Stream Deck XL — Trading - BTC profile](images/streamdeck.png)
+
 [![Layout](layouts/layout-v1.png)](layouts/layout-v1.png)
 
 ---
