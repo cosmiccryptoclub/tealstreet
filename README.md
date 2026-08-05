@@ -90,31 +90,25 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 
 | Key | Label | Script | What it does |
 |-----|-------|--------|--------------|
-| `Q` | L Entry | `Market Long.js` | 5 randomised market buy slices (swarm), sets max leverage before entry |
-| `W` | L Limits | `Long Limit Scatter.js` | 5 limit buys from −0.1% to −0.5% below mark — draggable entry ladder |
-| `E` | L Add 10% | `Add 10pct Long.js` | Market buy 10% of current long position size |
-| `R` | L TP 25% | `Market TP 25pct Long.js` | Market sell 25% of long position (reduce-only) |
-| `T` | L TP Sct | `Scatter TPs Long.js` | 5 reduce-only limit sells = 30% of position, spread +0.1% → +0.5% |
-| `Z` | L B/E | `Set Breakeven SL Long.js` | Cancel existing SL, set new SL at entry price |
-| `C` | L Cancel | `Cancel Long Limits Keep SL.js` | Cancel all long entry limits and TP limits; preserve SL |
+| `Q` | L Entry | `Market Long.js` | **Swarm market long.** Reads your live account balance, calculates 1% as the position notional, then sets the symbol to max available leverage before entering. The order is split into 5 concurrent market buys with randomised weights (so the prints hit the book simultaneously rather than as a single large order). No SL or TP is placed automatically — set those manually after entry. |
+| `W` | L Limits | `Long Limit Scatter.js` | **Limit entry ladder.** Same 1% of balance sizing, split evenly across 5 GTC limit buy orders staggered from −0.1% to −0.5% below the current mark price. Each order is individually draggable in Tealstreet after placement — useful for positioning into a support level. |
+| `E` | L Add 10% | `Add 10pct Long.js` | **Scale into long.** Market buys an additional 10% of your current long position size (reduce-only safe). Use to add to a winner without manually calculating a size. |
+| `R` | L TP 25% | `Market TP 25pct Long.js` | **Quick partial exit.** Market sells 25% of the long position at the current price (reduce-only — cannot open a new position if flat). Useful for taking quick profit without touching limit orders. |
+| `T` | L TP Sct | `Scatter TPs Long.js` | **TP limit ladder.** Places 5 reduce-only limit sell orders covering 30% of the long position, spread from +0.1% to +0.5% above mark. Each order is draggable — set the ladder then slide individual limits to your target levels. |
+| `Z` | L B/E | `Set Breakeven SL Long.js` | **Move SL to breakeven.** Cancels the existing long stop loss and immediately replaces it at your average entry price. Use once a trade is in profit to remove downside risk. |
+| `C` | L Cancel | `Cancel Long Limits Keep SL.js` | **Clear entries and TPs, keep SL.** Cancels all open long-side entry limit orders (non-reduce-only buys) and TP limit orders (reduce-only sells), while leaving the stop loss untouched. Use to abort a limit entry or wipe a TP ladder without removing your protection. |
 
 ### Short (right side)
 
 | Key | Label | Script | What it does |
 |-----|-------|--------|--------------|
-| `A` | S Entry | `Market Short.js` | 5 randomised market sell slices (swarm), sets max leverage before entry |
-| `S` | S Limits | `Short Limit Scatter.js` | 5 limit sells from +0.1% to +0.5% above mark — draggable entry ladder |
-| `D` | S Add 10% | `Add 10pct Short.js` | Market sell 10% of current short position size |
-| `F` | S TP 25% | `Market TP 25pct Short.js` | Market buy 25% of short position (reduce-only) |
-| `G` | S TP Sct | `Scatter TPs Short.js` | 5 reduce-only limit buys = 30% of position, spread −0.1% → −0.5% |
-| `X` | S B/E | `Set Breakeven SL Short.js` | Cancel existing SL, set new SL at entry price |
-| `V` | S Cancel | `Cancel Short Limits Keep SL.js` | Cancel all short entry limits and TP limits; preserve SL |
-
----
-
-## Position sizing
-
-Entry scripts (**L Entry**, **S Entry**, **L Limits**, **S Limits**) automatically calculate **1% of your account balance** as position size at the time the key is pressed — no manual input required. Max leverage for the symbol is set before each market entry.
+| `A` | S Entry | `Market Short.js` | **Swarm market short.** Mirrors L Entry — reads live balance, calculates 1% notional, sets max leverage, then splits into 5 concurrent randomised market sell orders. No SL or TP placed automatically. |
+| `S` | S Limits | `Short Limit Scatter.js` | **Short limit entry ladder.** 1% of balance split across 5 GTC limit sell orders from +0.1% to +0.5% above mark. Drag individual orders to your preferred resistance levels after placement. |
+| `D` | S Add 10% | `Add 10pct Short.js` | **Scale into short.** Market sells an additional 10% of your current short position size. |
+| `F` | S TP 25% | `Market TP 25pct Short.js` | **Quick partial exit.** Market buys 25% of the short position (reduce-only) at current price. |
+| `G` | S TP Sct | `Scatter TPs Short.js` | **Short TP limit ladder.** 5 reduce-only limit buy orders covering 30% of the short, spread from −0.1% to −0.5% below mark. Draggable after placement. |
+| `X` | S B/E | `Set Breakeven SL Short.js` | **Move SL to breakeven.** Cancels existing short stop loss and replaces it at entry price. |
+| `V` | S Cancel | `Cancel Short Limits Keep SL.js` | **Clear entries and TPs, keep SL.** Cancels short-side entry limits (non-reduce-only sells) and TP limits (reduce-only buys), preserving the stop loss. |
 
 ---
 
@@ -130,12 +124,6 @@ A custom React module that runs inside Tealstreet (Custom Module API v2.x). Disp
 - **Realised / B/E** — realised PnL + any accrued funding, breakeven price from historical position
 
 Summary cards at the top show total balance, unrealised PnL, total exposure, total risk across all positions, margin utilisation, and aggregate funding.
-
----
-
-## Swarm entry pattern
-
-The market entry scripts split the order into 5 randomised-weight concurrent market orders that sum to the full position size. They hit the book simultaneously — this doesn't reduce taker fees, but disguises the print size and avoids a single large market order moving price against you.
 
 ---
 
