@@ -44,7 +44,7 @@ Row 4  │🔵 L Entry │🟣 L Add10%│  [free]   │⚪ Focus TS│  [free] 
 
 | Position     | Colour | Label     | Hotkey               | Script                        |
 | ------------ | ------ | --------- | -------------------- | ----------------------------- |
-| Row 4, Col 1 | Blue   | L Entry   | Ctrl+Alt+Shift+**Q** | Market Buy + Set SL + Set TP1 |
+| Row 4, Col 1 | Blue   | L Entry   | Ctrl+Alt+Shift+**Q** | Market Long                   |
 | Row 3, Col 1 | Orange | L Limits  | Ctrl+Alt+Shift+**W** | Long Limit Scatter            |
 | Row 4, Col 2 | Purple | L Add 10% | Ctrl+Alt+Shift+**E** | Add 10pct Long                |
 | Row 2, Col 1 | Green  | L TP 25%  | Ctrl+Alt+Shift+**R** | Market TP 25pct Long          |
@@ -56,7 +56,7 @@ Row 4  │🔵 L Entry │🟣 L Add10%│  [free]   │⚪ Focus TS│  [free] 
 
 | Position     | Colour | Label     | Hotkey               | Script                          |
 | ------------ | ------ | --------- | -------------------- | ------------------------------- |
-| Row 4, Col 8 | Red    | S Entry   | Ctrl+Alt+Shift+**A** | Market Short + Set SL + Set TP1 |
+| Row 4, Col 8 | Red    | S Entry   | Ctrl+Alt+Shift+**A** | Market Short                    |
 | Row 3, Col 8 | Orange | S Limits  | Ctrl+Alt+Shift+**S** | Short Limit Scatter             |
 | Row 4, Col 7 | Purple | S Add 10% | Ctrl+Alt+Shift+**D** | Add 10pct Short                 |
 | Row 2, Col 8 | Green  | S TP 25%  | Ctrl+Alt+Shift+**F** | Market TP 25pct Short           |

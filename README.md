@@ -90,7 +90,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 
 | Key | Label | Script | What it does |
 |-----|-------|--------|--------------|
-| `Q` | L Entry | `Market Buy + Set SL + Set TP1.js` | 5 randomised market buy slices (swarm), sets max leverage before entry |
+| `Q` | L Entry | `Market Long.js` | 5 randomised market buy slices (swarm), sets max leverage before entry |
 | `W` | L Limits | `Long Limit Scatter.js` | 5 limit buys from −0.1% to −0.5% below mark — draggable entry ladder |
 | `E` | L Add 10% | `Add 10pct Long.js` | Market buy 10% of current long position size |
 | `R` | L TP 25% | `Market TP 25pct Long.js` | Market sell 25% of long position (reduce-only) |
@@ -102,7 +102,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 
 | Key | Label | Script | What it does |
 |-----|-------|--------|--------------|
-| `A` | S Entry | `Market Short + Set SL + Set TP1.js` | 5 randomised market sell slices (swarm), sets max leverage before entry |
+| `A` | S Entry | `Market Short.js` | 5 randomised market sell slices (swarm), sets max leverage before entry |
 | `S` | S Limits | `Short Limit Scatter.js` | 5 limit sells from +0.1% to +0.5% above mark — draggable entry ladder |
 | `D` | S Add 10% | `Add 10pct Short.js` | Market sell 10% of current short position size |
 | `F` | S TP 25% | `Market TP 25pct Short.js` | Market buy 25% of short position (reduce-only) |
