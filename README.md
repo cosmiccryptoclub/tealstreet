@@ -2,7 +2,7 @@
 
 Custom hotkey scripts and a Position Monitor module for the [Tealstreet](https://tealstreet.io) trading platform. Built for a Stream Deck XL (8×4) with `Ctrl+Alt+Shift` as the global modifier.
 
-![Stream Deck XL Layout](images/streamdeck.png)
+[![Layout](layouts/layout-v1.png)](layouts/layout-v1.png)
 
 ---
 
@@ -23,8 +23,6 @@ Custom hotkey scripts and a Position Monitor module for the [Tealstreet](https:/
 ---
 
 ## Layout & Theme
-
-[![Layout preview](layouts/layout-v1.png)](layouts/layout-v1.png)
 
 A single-monitor layout built for active futures trading. Import `layout-v1.json` and `theme-v1.json` via Tealstreet's Layouts and Themes menus respectively.
 
