@@ -7,6 +7,7 @@
 
 // ── CONFIG ───────────────────────────────────────────────────
 const POSITION_USD = 100;   // total position size in USD (notional, incl. leverage — margin used = this / leverage)
+const MAX_LEVERAGE = 50;    // hard cap — uses the symbol's max leverage up to this ceiling
 const MAX_N        = 5;     // max number of limit orders (reduced automatically if exchange minimum prevents it)
 const START_PCT    = 0.1;   // first order distance below mark (%)
 const END_PCT      = 0.5;   // last order distance below mark (%)
@@ -18,7 +19,7 @@ function useHotkeyHandler() {
   const [activeAccount] = useActiveAccount();
 
   return async () => {
-    const { orders, utils, toast, constants } = api;
+    const { orders, utils, exchange, toast, constants } = api;
     const { OrderSide } = constants;
 
     const NOTIONAL_USD = POSITION_USD;
@@ -34,6 +35,19 @@ function useHotkeyHandler() {
       const tickSize = market.precision.price;
       const amtStep  = market.precision.amount;
       const minAmt   = market.limits?.amount?.min || 0;
+      const maxLev   = market.limits?.leverage?.max;
+      const lev      = maxLev ? Math.min(maxLev, MAX_LEVERAGE) : MAX_LEVERAGE;
+
+      // setLeverage lives on api.exchange in newer builds, api.orders in this one;
+      // both take (accountName, symbol, leverage)
+      const levHome = typeof exchange.setLeverage === 'function' ? exchange
+                    : typeof orders.setLeverage === 'function' ? orders : null;
+      try {
+        if (!levHome) throw new Error('setLeverage not available in this build');
+        await levHome.setLeverage(activeAccount, activeSymbol, lev);
+      } catch (e) {
+        toast.error('setLeverage failed: ' + (e?.message || e) + ' — limits will fill at current leverage');
+      }
 
       const totalNative = utils.convertNotionalToNative(NOTIONAL_USD, activeSymbol, activeAccount, refPrice);
       const totalSteps  = Math.floor(totalNative / amtStep + 1e-9);

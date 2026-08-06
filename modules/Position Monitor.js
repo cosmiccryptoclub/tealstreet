@@ -1,11 +1,39 @@
 const { antd, hooks, utils, components, constants } = api;
 const { useMemo } = React;
 const h = React.createElement;
-const { Table, Tag, Card, Row, Col, Statistic, Space } = antd;
+const { Table, Tag, Card, Row, Col, Statistic, Space, Button } = antd;
 const { ColoredNumber } = components;
-const { PositionSide, OrderSide, OrderType } = constants;
+const { PositionSide, OrderSide, OrderType, OrderStopTriggerType } = constants;
 
 const FUNDING_PAYMENTS_PER_DAY = 3;
+
+// cancel all SLs on this position's side and re-place one at the same
+// trigger price sized to the full current position
+const resizeSL = async (r, sl) => {
+  const { orders, exchange, toast } = api;
+  try {
+    const fresh = exchange.getPositions({ symbol: r.symbol, account: r.account });
+    const pos = fresh && fresh.find((p) => p.side === r.side);
+    if (!pos || !pos.contracts) { toast.error('Position no longer open on ' + r.symbol); return; }
+    const posNative = pos.extra?.contractsNative || pos.contracts;
+
+    const closeSide = r.side === PositionSide.Long ? OrderSide.Sell : OrderSide.Buy;
+    const all = exchange.getOrders({ symbol: r.symbol, account: r.account, status: 'open' });
+    const slOrders = all.filter((o) =>
+      (o.type === OrderType.StopLoss || o.type === OrderType.TrailingStopLoss) && o.side === closeSide
+    );
+    if (slOrders.length > 0) await orders.cancelOrders(r.account, slOrders);
+
+    await orders.placeStopLossOrder(r.symbol, r.account, closeSide, {
+      amount: posNative,
+      price: sl.price,
+      triggerType: OrderStopTriggerType.MarkPrice,
+    });
+    toast.success('SL resized to full position @ ' + utils.formatNumber(sl.price));
+  } catch (e) {
+    api.toast.error('SL resize failed: ' + (e?.message || e));
+  }
+};
 
 const Component = () => {
   const [activeAccount] = hooks.useActiveAccount();
@@ -35,6 +63,20 @@ const Component = () => {
         if (posSide === PositionSide.Long  && o.price > map[key].price) map[key] = o;
         if (posSide === PositionSide.Short && o.price < map[key].price) map[key] = o;
       }
+    });
+    return map;
+  }, [openOrders]);
+
+  // total SL coverage per symbol-side (all SL orders summed, for size-mismatch detection)
+  const slTotalMap = useMemo(() => {
+    const map = {};
+    openOrders.forEach((o) => {
+      const isStop = o.type === OrderType.StopLoss || o.type === OrderType.TrailingStopLoss;
+      if (!isStop) return;
+      if (o.reduceOnly === false && o.close !== true) return;
+      const posSide = o.side === OrderSide.Sell ? PositionSide.Long : PositionSide.Short;
+      const key = `${o.symbol}-${posSide}`;
+      map[key] = (map[key] || 0) + (o.amount || 0);
     });
     return map;
   }, [openOrders]);
@@ -76,10 +118,17 @@ const Component = () => {
   };
 
   const accruedFunding = (p) => {
-    const raw = p.info?.totalFee ?? p.info?.fundingFee ?? p.info?.cumFundingFee ?? p.info?.totalFunding ?? p.info?.funding;
-    if (raw == null || raw === '') return null;
-    const n = typeof raw === 'number' ? raw : parseFloat(raw);
-    return Number.isFinite(n) ? n : null;
+    const src = p.info || {};
+    // field present but empty (e.g. Bitget totalFee before the first funding event) = nothing charged yet = 0
+    for (const k of ['totalFee', 'fundingFee', 'cumFundingFee', 'totalFunding', 'funding']) {
+      if (k in src) {
+        const raw = src[k];
+        if (raw == null || raw === '') return 0;
+        const n = typeof raw === 'number' ? raw : parseFloat(raw);
+        return Number.isFinite(n) ? n : 0;
+      }
+    }
+    return null;
   };
 
   const stats = useMemo(() => {
@@ -111,19 +160,32 @@ const Component = () => {
     {
       title: 'Position',
       key: 'position',
-      render: (_, r) => h(Space, { direction: 'vertical', size: 2 },
-        h(Tag, { color: r.side === PositionSide.Long ? 'green' : 'red', style: { margin: 0 } },
-          r.side === PositionSide.Long ? 'LONG' : 'SHORT'),
-        h('strong', { style: { fontSize: 12 } }, r.symbol)
-      ),
+      render: (_, r) => {
+        const f = fundingInfo(r);
+        const paying = f && f.dailyUsd > 0;
+        const dailyTiny = f && Math.abs(f.dailyUsd) < 0.005;
+        const fundColor = paying ? '#fa8c16' : '#3f8600';
+        return h(Space, { direction: 'vertical', size: 2 },
+          h(Tag, { color: r.side === PositionSide.Long ? 'green' : 'red', style: { margin: 0 } },
+            r.side === PositionSide.Long ? 'LONG' : 'SHORT'),
+          h('strong', { style: { fontSize: 12 } }, r.symbol),
+          f && h('div', { style: { fontSize: 11, color: fundColor } }, (f.rate * 100).toFixed(4) + '%'),
+          f && h('div', { style: { fontSize: 11, color: fundColor } },
+            dailyTiny
+              ? privacy('<$0.01') + '/day'
+              : (paying ? '-' : '+') + fmtUsd(Math.abs(f.dailyUsd)) + '/day'
+          )
+        );
+      },
     },
     {
       title: 'Size / % Acct',
       key: 'size',
       render: (_, r) => {
-        const pct = accountBal > 0 ? (r.notional / accountBal) * 100 : 0;
+        const pct  = accountBal > 0 ? (r.notional / accountBal) * 100 : 0;
+        const base = utils.getMarket(r.symbol, r.account)?.base || '';
         return h('div', null,
-          h('div', null, fmtAmt(r.contracts)),
+          h('div', null, fmtAmt(r.contracts) + (base ? ' ' + base : '')),
           h('div', { style: { fontSize: 11, opacity: 0.7 } }, fmtUsd(r.notional)),
           h('div', { style: { fontSize: 11, color: '#faad14' } }, pct.toFixed(1) + '% of acct')
         );
@@ -163,37 +225,28 @@ const Component = () => {
         const distPct  = curPrice > 0 ? (Math.abs(curPrice - sl.price) / curPrice) * 100 : 0;
         const risk     = slRiskUsd(r, sl) || 0;
         const riskPct  = accountBal > 0 ? (Math.abs(risk) / accountBal) * 100 : 0;
+
+        // SL size vs position size — flag when the SL no longer covers the position
+        const posNative = r.extra?.contractsNative || r.contracts;
+        const slTotal   = slTotalMap[`${r.symbol}-${r.side}`] || 0;
+        const market    = utils.getMarket(r.symbol, r.account);
+        const step      = market?.precision?.amount || 0;
+        const tol       = Math.max(step * 0.5, posNative * 0.001);
+        const mismatch  = posNative > 0 && slTotal > 0 && Math.abs(slTotal - posNative) > tol;
+        const coverPct  = posNative > 0 ? (slTotal / posNative) * 100 : 0;
+
         return h('div', null,
           h('div', { style: { color: '#ff4d4f' } }, utils.formatNumber(sl.price)),
           h('div', { style: { fontSize: 11, opacity: 0.7 } }, distPct.toFixed(2) + '% from price'),
           risk > 0
             ? h('div', { style: { fontSize: 11, color: '#fa8c16' } }, '-' + fmtUsd(risk) + ' (' + riskPct.toFixed(2) + '% acct)')
-            : h('div', { style: { fontSize: 11, color: '#3f8600' } }, 'locks +' + fmtUsd(-risk) + ' (' + riskPct.toFixed(2) + '% acct)')
-        );
-      },
-    },
-    {
-      title: 'Funding',
-      key: 'funding',
-      render: (_, r) => {
-        const f   = fundingInfo(r);
-        const acc = accruedFunding(r);
-        if (!f && acc == null) return h('span', { style: { opacity: 0.5 } }, '—');
-        const paying   = f && f.dailyUsd > 0;
-        const dailyTiny = f && Math.abs(f.dailyUsd) < 0.005;
-        return h('div', null,
-          f && h(React.Fragment, null,
-            h('div', { style: { color: paying ? '#fa8c16' : '#3f8600' } }, (f.rate * 100).toFixed(4) + '%'),
-            h('div', { style: { fontSize: 11, opacity: 0.7 } }, (f.apr >= 0 ? '' : '-') + Math.abs(f.apr).toFixed(1) + '% APR'),
-            h('div', { style: { fontSize: 11, color: paying ? '#fa8c16' : '#3f8600' } },
-              dailyTiny
-                ? privacy('<$0.01') + '/day'
-                : (paying ? '-' : '+') + fmtUsd(Math.abs(f.dailyUsd)) + '/day'
-            )
-          ),
-          acc != null && h('div', {
-            style: { fontSize: 11, fontWeight: 600, color: acc < 0 ? '#fa8c16' : '#3f8600' }
-          }, 'Σ ' + (acc < 0 ? '-' : '+') + fmtUsd(Math.abs(acc)) + ' paid')
+            : h('div', { style: { fontSize: 11, color: '#3f8600' } }, 'locks +' + fmtUsd(-risk) + ' (' + riskPct.toFixed(2) + '% acct)'),
+          mismatch && h(Button, {
+            size: 'small',
+            danger: true,
+            style: { marginTop: 4, fontSize: 11, animation: 'slPulse 1.2s infinite' },
+            onClick: () => resizeSL(r, sl),
+          }, '⚡ Resize SL (' + coverPct.toFixed(0) + '%)')
         );
       },
     },
@@ -205,8 +258,9 @@ const Component = () => {
         if (!co || co.amount <= 0) return h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, '⚠ No TP');
         const coverage      = r.contracts > 0 ? (co.amount / r.contracts) * 100 : 0;
         const coverageColor = coverage >= 99.5 ? '#3f8600' : coverage > 0 ? '#fa8c16' : '#ff4d4f';
+        const base          = utils.getMarket(r.symbol, r.account)?.base || '';
         return h('div', null,
-          h('div', null, fmtAmt(co.amount)),
+          h('div', null, fmtAmt(co.amount) + (base ? ' ' + base : '')),
           h('div', { style: { fontSize: 11, opacity: 0.7 } },
             fmtUsd(co.notional) + ' · ' + co.count + ' order' + (co.count > 1 ? 's' : '')
           ),
@@ -228,9 +282,12 @@ const Component = () => {
             'Realised: ',
             h('span', { style: { color: realised >= 0 ? '#3f8600' : '#cf1322' } }, fmtUsd(realised))
           ),
-          funding != null && h('div', { style: { fontSize: 11, opacity: 0.7 } },
+          h('div', { style: { fontSize: 11, opacity: 0.7 } },
             'Funding: ',
-            h('span', { style: { color: funding >= 0 ? '#3f8600' : '#cf1322' } }, fmtUsd(funding))
+            funding != null
+              ? h('span', { style: { color: funding >= 0 ? '#3f8600' : '#cf1322' } },
+                  (funding < 0 ? '-' : '+') + fmtUsd(Math.abs(funding)))
+              : h('span', { style: { opacity: 0.6 } }, '—')
           ),
           h(ColoredNumber, { value: totalPnl }, h('div', null, 'Total: ' + fmtUsd(totalPnl))),
           breakeven != null && breakeven > 0 && h('div', { style: { fontSize: 11, color: '#faad14' } }, 'B/E ' + utils.formatNumber(breakeven))
@@ -244,6 +301,13 @@ const Component = () => {
   const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 };
 
   return h('div', { style: { padding: 12 } },
+    h('style', null,
+      '@keyframes slPulse {' +
+      '0% { box-shadow: 0 0 0 0 rgba(255,77,79,0.7); }' +
+      '70% { box-shadow: 0 0 0 8px rgba(255,77,79,0); }' +
+      '100% { box-shadow: 0 0 0 0 rgba(255,77,79,0); }' +
+      '}'
+    ),
     h('div', { style: gridStyle },
       h(Card, { size: 'small' },
         h(Statistic, { title: 'Balance', value: privacyMode ? MASK : accountBal, precision: 2, prefix: privacyMode ? undefined : '$' }),

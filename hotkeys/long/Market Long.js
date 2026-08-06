@@ -32,9 +32,14 @@ function useHotkeyHandler() {
       const maxLev  = market.limits?.leverage?.max;
       const lev     = maxLev ? Math.min(maxLev, MAX_LEVERAGE) : MAX_LEVERAGE;
 
+      // setLeverage lives on api.exchange in newer builds, api.orders in this one;
+      // both take (accountName, symbol, leverage)
+      const levHome = typeof exchange.setLeverage === 'function' ? exchange
+                    : typeof orders.setLeverage === 'function' ? orders : null;
       let levApplied = false;
       try {
-        await exchange.setLeverage(activeAccount, activeSymbol, lev);
+        if (!levHome) throw new Error('setLeverage not available in this build');
+        await levHome.setLeverage(activeAccount, activeSymbol, lev);
         levApplied = true;
       } catch (e) {
         toast.error('setLeverage failed: ' + (e?.message || e) + ' — entering at current leverage');

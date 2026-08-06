@@ -4,7 +4,7 @@ Custom hotkey scripts and a Position Monitor module for the [Tealstreet](https:/
 
 ![Stream Deck XL — Trading - BTC profile](images/streamdeck.png)
 
-[![Layout](layouts/layout-v1.png)](layouts/layout-v1.png)
+[![Layout](images/layout-v1.png)](images/layout-v1.png)
 
 ---
 
@@ -14,7 +14,7 @@ Custom hotkey scripts and a Position Monitor module for the [Tealstreet](https:/
 |------|-------------|
 | `layouts/layout-v1.json` | Panel layout — import via Tealstreet → Layouts |
 | `layouts/theme-v1.json` | Colour theme — import via Tealstreet → Themes |
-| `layouts/layout-v1.png` | Screenshot of the layout |
+| `images/` | Screenshots — layout, Position Monitor module, Stream Deck |
 | `hotkeys/long/` | Long-side entry and management scripts |
 | `hotkeys/short/` | Short-side entry and management scripts (mirrored) |
 | `modules/Position Monitor.js` | Custom module — live position table with funding, risk, close-order coverage |
@@ -91,7 +91,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 | Key | Label | Script | What it does |
 |-----|-------|--------|--------------|
 | `Q` | L Entry | `Market Long.js` | **Swarm market long.** Enters a fixed $100 total position size (notional including leverage — at 50x that's only $2 margin). Sets the symbol to its max available leverage, hard-capped at 50x (a 150x coin gets 50x; a 10x coin gets 10x). The order is split into up to 5 concurrent market buys with randomised weights — fewer if the exchange per-order minimum requires it. No SL or TP is placed automatically — set those manually after entry. All values (`POSITION_USD`, `MAX_LEVERAGE`, slice count) are editable in the CONFIG block at the top of the script. |
-| `W` | L Limits | `Long Limit Scatter.js` | **Limit entry ladder.** Same fixed $100 notional, split evenly across up to 5 GTC limit buy orders staggered from −0.1% to −0.5% below the current mark price. Each order is individually draggable in Tealstreet after placement — useful for positioning into a support level. |
+| `W` | L Limits | `Long Limit Scatter.js` | **Limit entry ladder.** Same fixed $100 notional and 50x-capped max leverage as L Entry, split evenly across up to 5 GTC limit buy orders staggered from −0.1% to −0.5% below the current mark price. Each order is individually draggable in Tealstreet after placement — useful for positioning into a support level. |
 | `E` | L Add 10% | `Add 10pct Long.js` | **Scale into long.** Market buys an additional 10% of your current long position size (reduce-only safe). Use to add to a winner without manually calculating a size. |
 | `R` | L TP 25% | `Market TP 25pct Long.js` | **Quick partial exit.** Market sells 25% of the long position at the current price (reduce-only — cannot open a new position if flat). Useful for taking quick profit without touching limit orders. |
 | `T` | L TP Sct | `Scatter TPs Long.js` | **TP limit ladder.** Places 5 reduce-only limit sell orders covering 30% of the long position, spread from +0.4% to +0.6% above your average entry price (not the current mark — so the ladder stays anchored to your cost basis). Each order is draggable — set the ladder then slide individual limits to your target levels. |
@@ -103,7 +103,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 | Key | Label | Script | What it does |
 |-----|-------|--------|--------------|
 | `A` | S Entry | `Market Short.js` | **Swarm market short.** Mirrors L Entry — fixed $100 notional, max leverage capped at 50x, split into up to 5 concurrent randomised market sell orders. No SL or TP placed automatically. Same CONFIG block at the top of the script. |
-| `S` | S Limits | `Short Limit Scatter.js` | **Short limit entry ladder.** Fixed $100 notional split across up to 5 GTC limit sell orders from +0.1% to +0.5% above mark. Drag individual orders to your preferred resistance levels after placement. |
+| `S` | S Limits | `Short Limit Scatter.js` | **Short limit entry ladder.** Fixed $100 notional and 50x-capped max leverage, split across up to 5 GTC limit sell orders from +0.1% to +0.5% above mark. Drag individual orders to your preferred resistance levels after placement. |
 | `D` | S Add 10% | `Add 10pct Short.js` | **Scale into short.** Market sells an additional 10% of your current short position size. |
 | `F` | S TP 25% | `Market TP 25pct Short.js` | **Quick partial exit.** Market buys 25% of the short position (reduce-only) at current price. |
 | `G` | S TP Sct | `Scatter TPs Short.js` | **Short TP limit ladder.** 5 reduce-only limit buy orders covering 30% of the short, spread from −0.4% to −0.6% below your average entry price. Draggable after placement. |
@@ -114,16 +114,18 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 
 ## Position Monitor module
 
-A custom React module that runs inside Tealstreet (Custom Module API v2.x). Displays all open positions in a live table with:
+A custom React module that runs inside Tealstreet (Custom Module API v2.x). Displays all open positions in a live table.
 
-- **Size / % Acct** — notional exposure as a percentage of balance
+![Position Monitor module](images/module.png)
+
+- **Position** — side, ticker, and the live funding rate with your daily funding cost/income (orange = paying, green = receiving)
+- **Size / % Acct** — position size in the coin (e.g. `0.29 ETH`), notional in USD, and exposure as a percentage of balance
 - **PnL / ROE / R** — unrealised PnL, return on equity, and R-multiple vs your stop distance
-- **Stop Loss** — stop price, distance from mark, and dollar risk (or locked profit if SL > entry)
-- **Funding** — current funding rate, APR, daily cost/income
-- **Close Orders** — TP limit coverage as a % of position size
-- **Realised / B/E** — realised PnL + any accrued funding, breakeven price from historical position
+- **Stop Loss** — stop price, distance from mark, and dollar risk (or locked profit if SL > entry). If the SL size no longer matches the position size (e.g. a limit ladder filled and grew the position), a pulsing **⚡ Resize SL** button appears showing current coverage — one click cancels the old SL and re-places it at the same trigger price sized to the full position
+- **Close Orders** — TP limit total in coin and USD, and coverage as a % of position size
+- **Realised / B/E** — realised PnL, funding actually paid/received on the open position, combined total, and breakeven price from historical position
 
-Summary cards at the top show total balance, unrealised PnL, total exposure, total risk across all positions, margin utilisation, and aggregate funding.
+Summary cards at the top show total balance, unrealised PnL, total exposure, total risk across all positions, margin utilisation, and aggregate funding per day.
 
 ---
 
@@ -134,7 +136,7 @@ Scripts are written for the **Tealstreet Custom Module API v2.x**. Key points:
 - All modules use `React.createElement` (no JSX) to avoid the `react/jsx-runtime` sync-require issue in v2.x
 - UI components are accessed via `api.antd` (not `api.ui`)
 - Hotkey handlers end with `return Component;`
-- Balance is read via `api.exchange.getBalance(accountName)` (sync, inside the async handler)
+- `setLeverage` lives at `api.orders.setLeverage(account, symbol, leverage)` on current desktop builds even though newer docs list it under `api.exchange` — the entry scripts feature-detect both locations, so they work either way
 
 ---
 
