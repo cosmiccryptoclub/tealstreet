@@ -90,7 +90,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 
 | Key | Label | Script | What it does |
 |-----|-------|--------|--------------|
-| `Q` | L Entry | `Market Long.js` | **Swarm market long.** Reads your live account balance, calculates 1% as the position notional, then sets the symbol to max available leverage before entering. The order is split into 5 concurrent market buys with randomised weights (so the prints hit the book simultaneously rather than as a single large order). No SL or TP is placed automatically — set those manually after entry. |
+| `Q` | L Entry | `Market Long.js` | **Swarm market long.** Reads your live account balance and calculates 1% as the position notional, floored at $10 so small accounts still clear exchange minimums. Sets the symbol to its max available leverage, hard-capped at 50x (a 150x coin gets 50x; a 10x coin gets 10x). The order is split into up to 5 concurrent market buys with randomised weights — fewer if the exchange per-order minimum requires it. No SL or TP is placed automatically — set those manually after entry. All values (`SIZE_PCT`, `MIN_NOTIONAL_USD`, `MAX_LEVERAGE`, slice count) are editable in the CONFIG block at the top of the script. |
 | `W` | L Limits | `Long Limit Scatter.js` | **Limit entry ladder.** Same 1% of balance sizing, split evenly across 5 GTC limit buy orders staggered from −0.1% to −0.5% below the current mark price. Each order is individually draggable in Tealstreet after placement — useful for positioning into a support level. |
 | `E` | L Add 10% | `Add 10pct Long.js` | **Scale into long.** Market buys an additional 10% of your current long position size (reduce-only safe). Use to add to a winner without manually calculating a size. |
 | `R` | L TP 25% | `Market TP 25pct Long.js` | **Quick partial exit.** Market sells 25% of the long position at the current price (reduce-only — cannot open a new position if flat). Useful for taking quick profit without touching limit orders. |
@@ -102,7 +102,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 
 | Key | Label | Script | What it does |
 |-----|-------|--------|--------------|
-| `A` | S Entry | `Market Short.js` | **Swarm market short.** Mirrors L Entry — reads live balance, calculates 1% notional, sets max leverage, then splits into 5 concurrent randomised market sell orders. No SL or TP placed automatically. |
+| `A` | S Entry | `Market Short.js` | **Swarm market short.** Mirrors L Entry — reads live balance, calculates 1% notional ($10 floor), sets max leverage capped at 50x, then splits into up to 5 concurrent randomised market sell orders. No SL or TP placed automatically. Same CONFIG block at the top of the script. |
 | `S` | S Limits | `Short Limit Scatter.js` | **Short limit entry ladder.** 1% of balance split across 5 GTC limit sell orders from +0.1% to +0.5% above mark. Drag individual orders to your preferred resistance levels after placement. |
 | `D` | S Add 10% | `Add 10pct Short.js` | **Scale into short.** Market sells an additional 10% of your current short position size. |
 | `F` | S TP 25% | `Market TP 25pct Short.js` | **Quick partial exit.** Market buys 25% of the short position (reduce-only) at current price. |
