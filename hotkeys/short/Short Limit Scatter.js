@@ -11,17 +11,18 @@ function useHotkeyHandler() {
   const [activeSymbol] = useActiveSymbol();
   const [activeAccount] = useActiveAccount();
 
-  const N         = 5;
-  const START_PCT = 0.1;
-  const END_PCT   = 0.5;
+  const MAX_N          = 5;
+  const START_PCT      = 0.1;
+  const END_PCT        = 0.5;
+  const MIN_NOTIONAL_USD = 10;
 
   return async () => {
     const { orders, utils, toast, constants } = api;
     const { OrderSide } = constants;
 
     const balance = api.exchange.getBalance(activeAccount);
-    const NOTIONAL_USD = (balance?.total || 0) * 0.01;
-    if (NOTIONAL_USD <= 0) { toast.error('Balance unavailable — cannot size position'); return; }
+    const NOTIONAL_USD = Math.max((balance?.total || 0) * 0.01, MIN_NOTIONAL_USD);
+    if ((balance?.total || 0) <= 0) { toast.error('Balance unavailable — cannot size position'); return; }
 
     try {
       const market = utils.getMarket(activeSymbol, activeAccount);
@@ -35,18 +36,21 @@ function useHotkeyHandler() {
       const amtStep  = market.precision.amount;
       const minAmt   = market.limits?.amount?.min || 0;
 
+      const totalNative = utils.convertNotionalToNative(NOTIONAL_USD, activeSymbol, activeAccount, refPrice);
+      const maxFit      = minAmt > 0 ? Math.floor(totalNative / minAmt) : MAX_N;
+      const N           = Math.min(MAX_N, maxFit);
+      if (N < 1) {
+        toast.error('Below exchange minimum — $' + NOTIONAL_USD.toFixed(0) + ' is too small for even 1 order');
+        return;
+      }
+
       const sliceNotional = NOTIONAL_USD / N;
       const sliceNative   = utils.math.adjust(
         utils.convertNotionalToNative(sliceNotional, activeSymbol, activeAccount, refPrice),
         amtStep
       );
 
-      if (sliceNative <= 0 || (minAmt && sliceNative < minAmt)) {
-        toast.error('Slice size too small — balance too low or min order size too large');
-        return;
-      }
-
-      const pctStep = (END_PCT - START_PCT) / (N - 1);
+      const pctStep = N > 1 ? (END_PCT - START_PCT) / (N - 1) : 0;
       for (let i = 0; i < N; i++) {
         const pct   = START_PCT + i * pctStep;
         const price = utils.math.adjust(refPrice * (1 + pct / 100), tickSize);

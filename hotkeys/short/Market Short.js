@@ -12,14 +12,15 @@ function useHotkeyHandler() {
 
   const SWARM_SLICES    = 5;
   const SWARM_IRREGULAR = true;
+  const MIN_NOTIONAL_USD = 10;
 
   return async () => {
     const { orders, utils, exchange, toast, constants } = api;
     const { OrderSide } = constants;
 
     const balance = api.exchange.getBalance(activeAccount);
-    const NOTIONAL_USD = (balance?.total || 0) * 0.01;
-    if (NOTIONAL_USD <= 0) { toast.error('Balance unavailable — cannot size position'); return; }
+    const NOTIONAL_USD = Math.max((balance?.total || 0) * 0.01, MIN_NOTIONAL_USD);
+    if ((balance?.total || 0) <= 0) { toast.error('Balance unavailable — cannot size position'); return; }
 
     try {
       const market = utils.getMarket(activeSymbol, activeAccount);
@@ -38,19 +39,21 @@ function useHotkeyHandler() {
       }
 
       const totalNative = utils.convertNotionalToNative(NOTIONAL_USD, activeSymbol, activeAccount);
+      const maxFit      = minAmt > 0 ? Math.floor(totalNative / minAmt) : SWARM_SLICES;
+      const actualSlices = Math.min(SWARM_SLICES, maxFit);
+      if (actualSlices < 1) {
+        toast.error('Below exchange minimum — $' + NOTIONAL_USD.toFixed(0) + ' is too small for even 1 order');
+        return;
+      }
 
       let weights = [];
-      for (let i = 0; i < SWARM_SLICES; i++) {
+      for (let i = 0; i < actualSlices; i++) {
         weights.push(SWARM_IRREGULAR ? (0.5 + Math.random()) : 1);
       }
       const weightSum = weights.reduce((a, b) => a + b, 0);
 
       let slices = weights.map((w) => utils.math.adjust(totalNative * (w / weightSum), amtStep));
-      slices = slices.filter((s) => s > 0 && (minAmt ? s >= minAmt : true));
-      if (slices.length === 0) {
-        toast.error('Swarm slices too small — balance too low or min order size too large');
-        return;
-      }
+      slices = slices.filter((s) => s > 0);
 
       await Promise.all(
         slices.map((amount) =>
