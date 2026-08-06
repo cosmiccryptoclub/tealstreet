@@ -1,25 +1,28 @@
 // ============================================================
 //  LONG ENTRY (SWARM)
 //  Sets max leverage for the symbol before entry.
-//  5 randomised market buy slices summing to 1% of account balance.
+//  Randomised market buy slices summing to SIZE_PCT of account balance.
 //  No auto SL or TPs — place manually after entry.
 // ============================================================
+
+// ── CONFIG ───────────────────────────────────────────────────
+const SIZE_PCT         = 0.01;  // fraction of balance per trade (0.01 = 1%, 0.02 = 2%, …)
+const MIN_NOTIONAL_USD = 10;    // floor — never risk less than this regardless of balance
+const SWARM_SLICES     = 5;     // max number of concurrent order slices (reduced automatically if exchange minimum prevents it)
+const SWARM_IRREGULAR  = true;  // randomise slice weights so prints don't look uniform
+// ─────────────────────────────────────────────────────────────
 
 function useHotkeyHandler() {
   const { useActiveSymbol, useActiveAccount } = api.hooks;
   const [activeSymbol] = useActiveSymbol();
   const [activeAccount] = useActiveAccount();
 
-  const SWARM_SLICES    = 5;
-  const SWARM_IRREGULAR = true;
-  const MIN_NOTIONAL_USD = 10;
-
   return async () => {
     const { orders, utils, exchange, toast, constants } = api;
     const { OrderSide } = constants;
 
     const balance = api.exchange.getBalance(activeAccount);
-    const NOTIONAL_USD = Math.max((balance?.total || 0) * 0.01, MIN_NOTIONAL_USD);
+    const NOTIONAL_USD = Math.max((balance?.total || 0) * SIZE_PCT, MIN_NOTIONAL_USD);
     if ((balance?.total || 0) <= 0) { toast.error('Balance unavailable — cannot size position'); return; }
 
     try {
