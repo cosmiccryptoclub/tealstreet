@@ -1,19 +1,22 @@
 // ============================================================
-//  SCATTER TPs SHORT — 5 reduce-only limit buys totalling 30%
-//  of the short position, spread −0.1% to −0.5% below mark price.
+//  SCATTER TPs SHORT — reduce-only limit buys totalling TOTAL_FRAC
+//  of the short position, spread START_PCT% to END_PCT% below the
+//  position's AVERAGE ENTRY price (not the current mark).
 //  Hedged-mode safe: targets only the short side explicitly.
-//  Each order = 6% of short position. Drag to your desired levels.
+//  Drag individual orders to your desired levels after placement.
 // ============================================================
+
+// ── CONFIG ───────────────────────────────────────────────────
+const TOTAL_FRAC = 0.30;  // fraction of the position covered by TPs (0.30 = 30%)
+const N          = 5;     // number of TP limit orders
+const START_PCT  = 0.4;   // first TP distance below avg entry (%)
+const END_PCT    = 0.6;   // last TP distance below avg entry (%)
+// ─────────────────────────────────────────────────────────────
 
 function useHotkeyHandler() {
   const { useActiveSymbol, useActiveAccount } = api.hooks;
   const [activeSymbol] = useActiveSymbol();
   const [activeAccount] = useActiveAccount();
-
-  const TOTAL_FRAC = 0.30;
-  const N          = 5;
-  const START_PCT  = 0.1;
-  const END_PCT    = 0.5;
 
   return async () => {
     const { orders, utils, exchange, toast, constants } = api;
@@ -30,10 +33,9 @@ function useHotkeyHandler() {
       const market = utils.getMarket(activeSymbol, activeAccount);
       if (!market) { toast.error('No market for ' + activeSymbol); return; }
 
-      const ticker = utils.getTicker(activeSymbol, activeAccount);
-      if (!ticker) { toast.error('No ticker for ' + activeSymbol); return; }
+      const refPrice = position.entryPrice;
+      if (!refPrice) { toast.error('No entry price on ' + activeSymbol + ' position'); return; }
 
-      const refPrice  = ticker.mark || ticker.last;
       const tickSize  = market.precision.price;
       const amtStep   = market.precision.amount;
       const minAmt    = market.limits?.amount?.min || 0;
@@ -60,7 +62,7 @@ function useHotkeyHandler() {
 
       toast.success(
         'Scatter TPs short: ' + N + ' × ' + sliceNative +
-        ' (' + (TOTAL_FRAC * 100) + '% total) −' + START_PCT + '% to −' + END_PCT + '%'
+        ' (' + (TOTAL_FRAC * 100) + '% total) −' + START_PCT + '% to −' + END_PCT + '% from entry'
       );
     } catch (error) {
       api.toast.error('Failed: ' + (error instanceof Error ? error.message : 'unknown'));

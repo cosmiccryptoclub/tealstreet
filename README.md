@@ -94,7 +94,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 | `W` | L Limits | `Long Limit Scatter.js` | **Limit entry ladder.** Same fixed $100 notional, split evenly across up to 5 GTC limit buy orders staggered from −0.1% to −0.5% below the current mark price. Each order is individually draggable in Tealstreet after placement — useful for positioning into a support level. |
 | `E` | L Add 10% | `Add 10pct Long.js` | **Scale into long.** Market buys an additional 10% of your current long position size (reduce-only safe). Use to add to a winner without manually calculating a size. |
 | `R` | L TP 25% | `Market TP 25pct Long.js` | **Quick partial exit.** Market sells 25% of the long position at the current price (reduce-only — cannot open a new position if flat). Useful for taking quick profit without touching limit orders. |
-| `T` | L TP Sct | `Scatter TPs Long.js` | **TP limit ladder.** Places 5 reduce-only limit sell orders covering 30% of the long position, spread from +0.1% to +0.5% above mark. Each order is draggable — set the ladder then slide individual limits to your target levels. |
+| `T` | L TP Sct | `Scatter TPs Long.js` | **TP limit ladder.** Places 5 reduce-only limit sell orders covering 30% of the long position, spread from +0.4% to +0.6% above your average entry price (not the current mark — so the ladder stays anchored to your cost basis). Each order is draggable — set the ladder then slide individual limits to your target levels. |
 | `Z` | L B/E | `Set Breakeven SL Long.js` | **Move SL to breakeven.** Cancels the existing long stop loss and immediately replaces it at your average entry price. Use once a trade is in profit to remove downside risk. |
 | `C` | L Cancel | `Cancel Long Limits Keep SL.js` | **Clear entries and TPs, keep SL.** Cancels all open long-side entry limit orders (non-reduce-only buys) and TP limit orders (reduce-only sells), while leaving the stop loss untouched. Use to abort a limit entry or wipe a TP ladder without removing your protection. |
 
@@ -106,7 +106,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 | `S` | S Limits | `Short Limit Scatter.js` | **Short limit entry ladder.** Fixed $100 notional split across up to 5 GTC limit sell orders from +0.1% to +0.5% above mark. Drag individual orders to your preferred resistance levels after placement. |
 | `D` | S Add 10% | `Add 10pct Short.js` | **Scale into short.** Market sells an additional 10% of your current short position size. |
 | `F` | S TP 25% | `Market TP 25pct Short.js` | **Quick partial exit.** Market buys 25% of the short position (reduce-only) at current price. |
-| `G` | S TP Sct | `Scatter TPs Short.js` | **Short TP limit ladder.** 5 reduce-only limit buy orders covering 30% of the short, spread from −0.1% to −0.5% below mark. Draggable after placement. |
+| `G` | S TP Sct | `Scatter TPs Short.js` | **Short TP limit ladder.** 5 reduce-only limit buy orders covering 30% of the short, spread from −0.4% to −0.6% below your average entry price. Draggable after placement. |
 | `X` | S B/E | `Set Breakeven SL Short.js` | **Move SL to breakeven.** Cancels existing short stop loss and replaces it at entry price. |
 | `V` | S Cancel | `Cancel Short Limits Keep SL.js` | **Clear entries and TPs, keep SL.** Cancels short-side entry limits (non-reduce-only sells) and TP limits (reduce-only buys), preserving the stop loss. |
 
