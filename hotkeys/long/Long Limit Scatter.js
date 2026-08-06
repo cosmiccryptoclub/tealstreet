@@ -1,16 +1,15 @@
 // ============================================================
 //  LONG LIMIT SCATTER — places up to MAX_N limit buy orders staggered
 //  from START_PCT% to END_PCT% below the current mark price.
-//  Total size = SIZE_PCT of balance, split evenly across orders.
+//  Total size = POSITION_USD notional, split evenly across orders.
 //  Purpose: create individually draggable entry limits below price.
 // ============================================================
 
 // ── CONFIG ───────────────────────────────────────────────────
-const SIZE_PCT         = 0.01;  // fraction of balance per trade (0.01 = 1%, 0.02 = 2%, …)
-const MIN_NOTIONAL_USD = 10;    // floor — never risk less than this regardless of balance
-const MAX_N            = 5;     // max number of limit orders (reduced automatically if exchange minimum prevents it)
-const START_PCT        = 0.1;   // first order distance below mark (%)
-const END_PCT          = 0.5;   // last order distance below mark (%)
+const POSITION_USD = 100;   // total position size in USD (notional, incl. leverage — margin used = this / leverage)
+const MAX_N        = 5;     // max number of limit orders (reduced automatically if exchange minimum prevents it)
+const START_PCT    = 0.1;   // first order distance below mark (%)
+const END_PCT      = 0.5;   // last order distance below mark (%)
 // ─────────────────────────────────────────────────────────────
 
 function useHotkeyHandler() {
@@ -22,9 +21,7 @@ function useHotkeyHandler() {
     const { orders, utils, toast, constants } = api;
     const { OrderSide } = constants;
 
-    const balance = api.exchange.getBalance(activeAccount);
-    const NOTIONAL_USD = Math.max((balance?.total || 0) * SIZE_PCT, MIN_NOTIONAL_USD);
-    if ((balance?.total || 0) <= 0) { toast.error('Balance unavailable — cannot size position'); return; }
+    const NOTIONAL_USD = POSITION_USD;
 
     try {
       const market = utils.getMarket(activeSymbol, activeAccount);

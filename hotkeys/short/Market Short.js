@@ -1,16 +1,15 @@
 // ============================================================
 //  SHORT ENTRY (SWARM)
-//  Sets max leverage for the symbol before entry.
-//  Randomised market sell slices summing to SIZE_PCT of account balance.
+//  Sets max leverage (capped) for the symbol before entry.
+//  Randomised market sell slices summing to POSITION_USD notional.
 //  No auto SL or TPs — place manually after entry.
 // ============================================================
 
 // ── CONFIG ───────────────────────────────────────────────────
-const SIZE_PCT         = 0.01;  // fraction of balance per trade (0.01 = 1%, 0.02 = 2%, …)
-const MIN_NOTIONAL_USD = 10;    // floor — never risk less than this regardless of balance
-const MAX_LEVERAGE     = 50;    // hard cap — uses the symbol's max leverage up to this ceiling
-const SWARM_SLICES     = 5;     // max number of concurrent order slices (reduced automatically if exchange minimum prevents it)
-const SWARM_IRREGULAR  = true;  // randomise slice weights so prints don't look uniform
+const POSITION_USD    = 100;   // total position size in USD (notional, incl. leverage — margin used = this / leverage)
+const MAX_LEVERAGE    = 50;    // hard cap — uses the symbol's max leverage up to this ceiling
+const SWARM_SLICES    = 5;     // max number of concurrent order slices (reduced automatically if exchange minimum prevents it)
+const SWARM_IRREGULAR = true;  // randomise slice weights so prints don't look uniform
 // ─────────────────────────────────────────────────────────────
 
 function useHotkeyHandler() {
@@ -22,9 +21,7 @@ function useHotkeyHandler() {
     const { orders, utils, exchange, toast, constants } = api;
     const { OrderSide } = constants;
 
-    const balance = api.exchange.getBalance(activeAccount);
-    const NOTIONAL_USD = Math.max((balance?.total || 0) * SIZE_PCT, MIN_NOTIONAL_USD);
-    if ((balance?.total || 0) <= 0) { toast.error('Balance unavailable — cannot size position'); return; }
+    const NOTIONAL_USD = POSITION_USD;
 
     try {
       const market = utils.getMarket(activeSymbol, activeAccount);
