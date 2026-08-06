@@ -32,28 +32,31 @@ function useHotkeyHandler() {
       const maxLev  = market.limits?.leverage?.max;
       const lev     = maxLev ? Math.min(maxLev, MAX_LEVERAGE) : MAX_LEVERAGE;
 
+      let levApplied = false;
       try {
         await exchange.setLeverage(activeAccount, activeSymbol, lev);
+        levApplied = true;
       } catch (e) {
-        api.log.warn('setLeverage skipped: ' + (e?.message || e));
+        toast.error('setLeverage failed: ' + (e?.message || e) + ' — entering at current leverage');
       }
 
       const totalNative = utils.convertNotionalToNative(NOTIONAL_USD, activeSymbol, activeAccount);
-      const maxFit      = minAmt > 0 ? Math.floor(totalNative / minAmt) : SWARM_SLICES;
-      const actualSlices = Math.min(SWARM_SLICES, maxFit);
-      if (actualSlices < 1) {
+      const totalSteps  = Math.floor(totalNative / amtStep + 1e-9);
+      const minSteps    = Math.max(1, Math.ceil(minAmt / amtStep - 1e-9));
+      const nSlices     = Math.min(SWARM_SLICES, Math.floor(totalSteps / minSteps));
+      if (nSlices < 1) {
         toast.error('Below exchange minimum — $' + NOTIONAL_USD.toFixed(0) + ' is too small for even 1 order');
         return;
       }
 
-      let weights = [];
-      for (let i = 0; i < actualSlices; i++) {
-        weights.push(SWARM_IRREGULAR ? (0.5 + Math.random()) : 1);
+      // allocate whole lot-steps so the total never exceeds the target notional
+      const counts = new Array(nSlices).fill(minSteps);
+      let rem = totalSteps - minSteps * nSlices;
+      for (let i = 0; rem > 0; rem--, i++) {
+        const idx = SWARM_IRREGULAR ? Math.floor(Math.random() * nSlices) : i % nSlices;
+        counts[idx] += 1;
       }
-      const weightSum = weights.reduce((a, b) => a + b, 0);
-
-      let slices = weights.map((w) => utils.math.adjust(totalNative * (w / weightSum), amtStep));
-      slices = slices.filter((s) => s > 0);
+      const slices = counts.map((c) => utils.math.adjust(c * amtStep, amtStep));
 
       await Promise.all(
         slices.map((amount) =>
@@ -64,7 +67,7 @@ function useHotkeyHandler() {
         )
       );
 
-      toast.success('Long $' + NOTIONAL_USD.toFixed(0) + ' @ ' + lev + 'x');
+      toast.success('Long $' + NOTIONAL_USD.toFixed(0) + (levApplied ? ' @ ' + lev + 'x' : ' (leverage unchanged)'));
     } catch (error) {
       api.toast.error('Failed: ' + (error instanceof Error ? error.message : 'unknown'));
     }

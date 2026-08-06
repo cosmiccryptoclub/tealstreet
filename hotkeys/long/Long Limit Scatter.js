@@ -36,18 +36,17 @@ function useHotkeyHandler() {
       const minAmt   = market.limits?.amount?.min || 0;
 
       const totalNative = utils.convertNotionalToNative(NOTIONAL_USD, activeSymbol, activeAccount, refPrice);
-      const maxFit      = minAmt > 0 ? Math.floor(totalNative / minAmt) : MAX_N;
-      const N           = Math.min(MAX_N, maxFit);
+      const totalSteps  = Math.floor(totalNative / amtStep + 1e-9);
+      const minSteps    = Math.max(1, Math.ceil(minAmt / amtStep - 1e-9));
+      const N           = Math.min(MAX_N, Math.floor(totalSteps / minSteps));
       if (N < 1) {
         toast.error('Below exchange minimum — $' + NOTIONAL_USD.toFixed(0) + ' is too small for even 1 order');
         return;
       }
 
+      // whole lot-steps per slice so the total never exceeds the target notional
       const sliceNotional = NOTIONAL_USD / N;
-      const sliceNative   = utils.math.adjust(
-        utils.convertNotionalToNative(sliceNotional, activeSymbol, activeAccount, refPrice),
-        amtStep
-      );
+      const sliceNative   = utils.math.adjust(Math.floor(totalSteps / N) * amtStep, amtStep);
 
       const pctStep = N > 1 ? (END_PCT - START_PCT) / (N - 1) : 0;
       for (let i = 0; i < N; i++) {
