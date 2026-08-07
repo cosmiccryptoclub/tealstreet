@@ -1,5 +1,5 @@
 const { antd, hooks, utils, components, constants } = api;
-const { useMemo } = React;
+const { useMemo, useState } = React;
 const h = React.createElement;
 const { Table, Tag, Card, Row, Col, Statistic, Space, Button } = antd;
 const { ColoredNumber } = components;
@@ -35,8 +35,88 @@ const resizeSL = async (r, sl) => {
   }
 };
 
+// scale all TP orders down proportionally so their total covers
+// (100 - runnerPct)% of the position, leaving a runner to ride
+const applyRunner = async (r, runnerPct) => {
+  const { orders, exchange, toast } = api;
+  try {
+    const fresh = exchange.getPositions({ symbol: r.symbol, account: r.account });
+    const pos = fresh && fresh.find((p) => p.side === r.side);
+    if (!pos || !pos.contracts) { toast.error('Position no longer open on ' + r.symbol); return; }
+    const posNative = pos.extra?.contractsNative || pos.contracts;
+
+    const market = utils.getMarket(r.symbol, r.account);
+    const step   = market?.precision?.amount || 0;
+    const minAmt = market?.limits?.amount?.min || 0;
+
+    const closeSide = r.side === PositionSide.Long ? OrderSide.Sell : OrderSide.Buy;
+    const all = exchange.getOrders({ symbol: r.symbol, account: r.account, status: 'open' });
+    const tps = all.filter((o) =>
+      o.type !== OrderType.StopLoss && o.type !== OrderType.TrailingStopLoss && o.side === closeSide
+    );
+    const current = tps.reduce((s, o) => s + (o.remaining ?? o.amount ?? 0), 0);
+    if (current <= 0) { toast.error('No TP orders found on ' + r.symbol); return; }
+
+    const target = posNative * (1 - runnerPct / 100);
+    if (target <= 0) { toast.error('Runner % too large'); return; }
+    if (current <= target + (step || 0) / 2) { toast.error('TPs already at or below target coverage'); return; }
+    const scale = target / current;
+
+    let kept = 0;
+    for (const o of tps) {
+      const cur = o.remaining ?? o.amount ?? 0;
+      if (cur <= 0) continue;
+      let next = step > 0 ? Math.floor((cur * scale) / step + 1e-9) * step : cur * scale;
+      if (step > 0) next = utils.math.adjust(next, step);
+      if (next <= 0 || (minAmt && next < minAmt)) {
+        await orders.cancelOrder(r.account, o);
+      } else if (next < cur) {
+        try {
+          // trigger TPs (Take Profit [Mark]) reject amends without the trigger price — always resend it
+          await orders.updateOrder(r.account, o, { amount: next, price: o.price });
+        } catch (eUpd) {
+          // amend not supported — cancel and re-place preserving the order type
+          await orders.cancelOrder(r.account, o);
+          if (o.type === OrderType.TakeProfit) {
+            await orders.placeStopLossOrder(r.symbol, r.account, closeSide, {
+              type: OrderType.TakeProfit,
+              amount: next,
+              price: o.price,
+              triggerType: OrderStopTriggerType.MarkPrice,
+            });
+          } else {
+            await orders.placeLimitOrder(r.symbol, r.account, closeSide, {
+              amount: next,
+              price: o.price,
+              reduceOnly: o.reduceOnly !== false,
+              timeInForce: constants.OrderTimeInForce.GoodTillCancel,
+            });
+          }
+        }
+        kept += next;
+      } else {
+        kept += cur;
+      }
+    }
+
+    const coverPct  = posNative > 0 ? (kept / posNative) * 100 : 0;
+    const runnerAmt = Math.max(0, posNative - kept);
+    toast.success(
+      'TPs now cover ' + coverPct.toFixed(1) + '% — runner ' +
+      utils.formatNumber(runnerAmt) + ' left to ride'
+    );
+  } catch (e) {
+    api.toast.error('Runner update failed: ' + (e?.message || e));
+  }
+};
+
 const Component = () => {
   const [activeAccount] = hooks.useActiveAccount();
+
+  // runner popup state
+  const [runnerFor, setRunnerFor]   = useState(null);   // position row the popup targets
+  const [runnerPct, setRunnerPct]   = useState(5);
+  const [runnerBusy, setRunnerBusy] = useState(false);
 
   const positions = hooks.usePositions({ account: activeAccount });
   const balance   = hooks.useBalance(activeAccount);
@@ -257,14 +337,22 @@ const Component = () => {
         const co = closeOrdersMap[`${r.symbol}-${r.side}`];
         if (!co || co.amount <= 0) return h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, '⚠ No TP');
         const coverage      = r.contracts > 0 ? (co.amount / r.contracts) * 100 : 0;
-        const coverageColor = coverage >= 99.5 ? '#3f8600' : coverage > 0 ? '#fa8c16' : '#ff4d4f';
+        const overCovered   = coverage > 100.5;
+        const fullCovered   = coverage >= 99.5;
+        const coverageColor = overCovered ? '#ff4d4f' : coverage >= 99.5 ? '#3f8600' : coverage > 0 ? '#fa8c16' : '#ff4d4f';
         const base          = utils.getMarket(r.symbol, r.account)?.base || '';
         return h('div', null,
           h('div', null, fmtAmt(co.amount) + (base ? ' ' + base : '')),
           h('div', { style: { fontSize: 11, opacity: 0.7 } },
             fmtUsd(co.notional) + ' · ' + co.count + ' order' + (co.count > 1 ? 's' : '')
           ),
-          h('div', { style: { fontSize: 11, color: coverageColor } }, coverage.toFixed(1) + '% of position')
+          h('div', { style: { fontSize: 11, color: coverageColor } }, coverage.toFixed(1) + '% of position'),
+          overCovered && h('div', { style: { fontSize: 11, fontWeight: 600, color: '#ff4d4f' } }, '⚠ TPs exceed position'),
+          fullCovered && h(Button, {
+            size: 'small',
+            style: { marginTop: 4, fontSize: 11, borderColor: '#faad14', color: '#faad14' },
+            onClick: () => { setRunnerPct(5); setRunnerFor(r); },
+          }, 'Runner?')
         );
       },
     },
@@ -379,7 +467,81 @@ const Component = () => {
       size: 'small',
       scroll: { x: 'max-content' },
       locale: { emptyText: 'No open positions' },
-    })
+    }),
+    runnerFor && (() => {
+      const r          = runnerFor;
+      const posNative  = r.extra?.contractsNative || r.contracts;
+      const runnerAmt  = posNative * (runnerPct / 100);
+      const runnerUsd  = (r.notional || 0) * (runnerPct / 100);
+      const base       = utils.getMarket(r.symbol, r.account)?.base || '';
+      const presetBtn = (v) => h(Button, {
+        key: 'preset' + v,
+        size: 'small',
+        type: runnerPct === v ? 'primary' : 'default',
+        style: { marginRight: 6 },
+        onClick: () => setRunnerPct(v),
+      }, v + '%');
+      return h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 1000,
+          background: 'rgba(0,0,0,0.6)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        },
+        onClick: () => { if (!runnerBusy) setRunnerFor(null); },
+      },
+        h('div', {
+          style: {
+            background: '#1f1f1f', border: '1px solid #444', borderRadius: 8,
+            padding: 20, width: 320, boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+          },
+          onClick: (e) => e.stopPropagation(),
+        },
+          h('div', { style: { fontWeight: 600, marginBottom: 4 } }, 'Leave a runner — ' + r.symbol),
+          h('div', { style: { fontSize: 11, opacity: 0.7, marginBottom: 12 } },
+            'Scales all TP orders down so ' + runnerPct + '% of the position stays uncovered after every TP fills.'
+          ),
+          h('div', { style: { marginBottom: 10 } },
+            presetBtn(0), presetBtn(5), presetBtn(10),
+            h('input', {
+              type: 'number', min: 0, max: 90, step: 1,
+              value: runnerPct,
+              onChange: (e) => {
+                const v = parseFloat(e.target.value);
+                setRunnerPct(Number.isFinite(v) ? Math.max(0, Math.min(90, v)) : 0);
+              },
+              style: {
+                width: 64, marginLeft: 4, padding: '2px 6px',
+                background: '#141414', color: '#eee',
+                border: '1px solid #444', borderRadius: 4,
+              },
+            }),
+            h('span', { style: { fontSize: 12, marginLeft: 4, opacity: 0.7 } }, '%')
+          ),
+          h('div', { style: { fontSize: 11, color: '#faad14', marginBottom: 14 } },
+            'Runner: ' + fmtAmt(runnerAmt) + (base ? ' ' + base : '') + ' (~' + fmtUsd(runnerUsd) + ')' +
+            ' · TPs will cover ' + (100 - runnerPct).toFixed(0) + '%'
+          ),
+          h('div', { style: { textAlign: 'right' } },
+            h(Button, {
+              size: 'small', style: { marginRight: 8 },
+              disabled: runnerBusy,
+              onClick: () => setRunnerFor(null),
+            }, 'Cancel'),
+            h(Button, {
+              size: 'small', type: 'primary',
+              loading: runnerBusy,
+              onClick: async () => {
+                setRunnerBusy(true);
+                try { await applyRunner(r, runnerPct); } finally {
+                  setRunnerBusy(false);
+                  setRunnerFor(null);
+                }
+              },
+            }, 'Update TPs')
+          )
+        )
+      );
+    })()
   );
 };
 

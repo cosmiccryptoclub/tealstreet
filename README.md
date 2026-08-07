@@ -122,7 +122,7 @@ A custom React module that runs inside Tealstreet (Custom Module API v2.x). Disp
 - **Size / % Acct** — position size in the coin (e.g. `0.29 ETH`), notional in USD, and exposure as a percentage of balance
 - **PnL / ROE / R** — unrealised PnL, return on equity, and R-multiple vs your stop distance
 - **Stop Loss** — stop price, distance from mark, and dollar risk (or locked profit if SL > entry). If the SL size no longer matches the position size (e.g. a limit ladder filled and grew the position), a pulsing **⚡ Resize SL** button appears showing current coverage — one click cancels the old SL and re-places it at the same trigger price sized to the full position
-- **Close Orders** — TP limit total in coin and USD, and coverage as a % of position size
+- **Close Orders** — TP total in coin and USD, and coverage as a % of position size. Coverage above 100% turns red with a **⚠ TPs exceed position** warning. At full coverage a **Runner?** button appears — it opens a popup with 0/5/10% presets and a custom % field, and "Update TPs" scales every TP order down proportionally (ladder shape and prices preserved, amounts floored to the lot step, sub-minimum orders cancelled) so the chosen runner fraction stays uncovered and rides after all TPs fill. Works with plain limit ladders and trigger-style TPs (Take Profit [Mark]) alike — the 0% preset doubles as a one-click fix for over-covered positions
 - **Realised / B/E** — realised PnL, funding actually paid/received on the open position, combined total, and breakeven price from historical position
 
 Summary cards at the top show total balance, unrealised PnL, total exposure, total risk across all positions, margin utilisation, and aggregate funding per day.
