@@ -17,6 +17,8 @@ Custom hotkey scripts and a Position Monitor module for the [Tealstreet](https:/
 | `images/` | Screenshots — layout, Position Monitor module, Stream Deck |
 | `hotkeys/long/` | Long-side entry and management scripts |
 | `hotkeys/short/` | Short-side entry and management scripts (mirrored) |
+| `hotkeys/Scale TP Designer.js` | Popup hotkey — design a scaled TP ladder with live stats |
+| `hotkeys/Auto Breakeven.js` | Popup hotkey — arm an automatic SL-to-entry move at a chosen % |
 | `modules/Position Monitor.js` | Custom module — live position table with funding, risk, close-order coverage |
 | `scripts/` | Utility scripts to focus/launch Tealstreet from Stream Deck |
 | `hotkey-bindings.md` | Full Stream Deck XL key layout and assignments |
@@ -70,11 +72,11 @@ Col:      1           2           3           4           5           6         
        ┌───────────┬───────────┬───────────┬───────────┬───────────┬───────────┬───────────┬───────────┐
 Row 1  │  [nav]    │  [nav]    │  [nav]    │  [nav]    │  [nav]    │  [nav]    │  [nav]    │  [nav]    │
        ├───────────┼───────────┼───────────┼───────────┼───────────┼───────────┼───────────┼───────────┤
-Row 2  │🟢 L TP25% │🔴 L Cancel│🟡 L B/E   │  [free]   │  [free]   │🟡 S B/E   │🔴 S Cancel│🟢 S TP25% │
+Row 2  │🔴 L Cancel│🟡 L B/E   │  [free]   │⚪ Focus TS│  [free]   │  [free]   │🟡 S B/E   │🔴 S Cancel│
        ├───────────┼───────────┼───────────┼───────────┼───────────┼───────────┼───────────┼───────────┤
-Row 3  │🟠 L Limits│🟢 L TP Sct│  [free]   │  [free]   │  [free]   │  [free]   │🟢 S TP Sct│🟠 S Limits│
+Row 3  │🟢 L TP25% │🟢 L TP Sct│  [free]   │🟠 ScaleTP │🟠 Auto BE │  [free]   │🟢 S TP Sct│🟢 S TP25% │
        ├───────────┼───────────┼───────────┼───────────┼───────────┼───────────┼───────────┼───────────┤
-Row 4  │🔵 L Entry │🟣 L Add10%│  [free]   │⚪ Focus TS│  [free]   │  [free]   │🟣 S Add10%│🔴 S Entry │
+Row 4  │🔵 L Entry │🟣 L Add10%│🟠 L Limits│  [free]   │  [free]   │🟠 S Limits│🟣 S Add10%│🔴 S Entry │
        └───────────┴───────────┴───────────┴───────────┴───────────┴───────────┴───────────┴───────────┘
 ```
 
@@ -109,6 +111,13 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 | `G` | S TP Sct | `Scatter TPs Short.js` | **Short TP limit ladder.** 5 reduce-only limit buy orders covering 30% of the short, spread from −0.4% to −0.6% below your average entry price. Draggable after placement. |
 | `X` | S B/E | `Set Breakeven SL Short.js` | **Move SL to breakeven.** Cancels existing short stop loss and replaces it at entry price. |
 | `V` | S Cancel | `Cancel Short Limits Keep SL.js` | **Clear entries and TPs, keep SL.** Cancels short-side entry limits (non-reduce-only sells) and TP limits (reduce-only buys), preserving the stop loss. |
+
+### Popup tools (generic — work on the active symbol's position, either side)
+
+| Key | Label | Script | What it does |
+|-----|-------|--------|--------------|
+| `B` | Scale TP | `Scale TP Designer.js` | **Scaled TP ladder designer.** Opens a popup form: top price, bottom price, order count, and % of the position to leave open as a runner (prices prefilled from the current mark). A stats box recalculates live as you type — per-order size, total TP in coin and USD, coverage %, average exit with % from entry, estimated PnL if all orders fill (USD and % of account), amount left open, and a warning if the range would fill instantly. "Place TPs" drops evenly spaced reduce-only limits, lot-step floored. A LONG/SHORT toggle appears in hedged mode. Replaces the manual scaled-sell workflow. |
+| `H` | Auto BE | `Auto Breakeven.js` | **Arm an automatic SL-to-entry move.** Popup with 3% / 5% / 10% presets plus a custom trigger (a *price* move in your favour, not ROE) and live stats: entry, current price and move, the exact trigger price. Once armed, the hotkey watches price in the background and when the trigger crosses it cancels that side's stop losses and places a full-size stop at tick-rounded entry. One-shot per arm, disarms if the position closes, persists across restarts, and pressing again shows the armed state with a Disarm button. Client-side — only watches while Tealstreet is open; your hard SL remains the offline safety net. |
 
 ---
 
