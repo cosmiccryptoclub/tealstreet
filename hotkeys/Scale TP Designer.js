@@ -92,6 +92,20 @@ function ScaleForm(props) {
     };
   };
 
+  // antd static modals ignore the app theme — walk up from our content
+  // node and paint the modal shell dark directly
+  const rootRef = React.useRef(null);
+  React.useEffect(() => {
+    const root = rootRef.current;
+    const content = root && root.closest ? root.closest('.ant-modal-content') : null;
+    if (content) {
+      content.style.background = '#1f1f1f';
+      content.style.color = '#eee';
+      const btns = content.querySelector('.ant-modal-confirm-btns');
+      if (btns) btns.style.display = 'none';
+    }
+  }, []);
+
   const [side, setSide]       = React.useState(positions[0].side);
   const first = React.useMemo(() => prefill(positions[0].side), []);
   const [top, setTop]         = React.useState(first.top);
@@ -161,11 +175,7 @@ function ScaleForm(props) {
       h('span', { style: color ? { color } : undefined }, value)
     );
 
-  return h('div', { style: { color: '#eee' } },
-    h('style', null,
-      '.ts-dark-modal .ant-modal-content { background: #1f1f1f; }' +
-      '.ts-dark-modal .ant-modal-confirm-body, .ts-dark-modal .ant-modal-confirm-content { color: #eee; }'
-    ),
+  return h('div', { ref: rootRef, style: { color: '#eee' } },
     h('div', { style: { fontWeight: 600, marginBottom: 4 } },
       'Scaled TPs — ' + symbol + ' ' + (isLong ? 'long' : 'short')),
     h('div', { style: { fontSize: 11, opacity: 0.7, marginBottom: 12 } },
