@@ -48,17 +48,23 @@ function ArmForm(props) {
   const { PositionSide } = constants;
   const { positions, account, symbol, armed, onArm, onDisarm, onClose } = props;
 
-  // antd static modals ignore the app theme — walk up from our content
-  // node and paint the modal shell dark directly
+  // antd static modals ignore the app theme, and this build uses a custom
+  // class prefix so selectors can't find the shell — instead climb from our
+  // content to the first ancestor with an opaque (white) background and
+  // paint it dark inline, class names never involved
   const rootRef = React.useRef(null);
   React.useEffect(() => {
-    const root = rootRef.current;
-    const content = root && root.closest ? root.closest('.ant-modal-content') : null;
-    if (content) {
-      content.style.background = '#1f1f1f';
-      content.style.color = '#eee';
-      const btns = content.querySelector('.ant-modal-confirm-btns');
-      if (btns) btns.style.display = 'none';
+    let el = rootRef.current ? rootRef.current.parentElement : null;
+    for (let hops = 0; el && el !== document.body && hops < 10; hops++) {
+      const bg = window.getComputedStyle(el).backgroundColor;
+      if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') {
+        el.style.background = '#1f1f1f';
+        el.style.color = '#eee';
+        const btns = el.querySelector('[class*="confirm-btns"]');
+        if (btns) btns.style.display = 'none';
+        break;
+      }
+      el = el.parentElement;
     }
   }, []);
 
