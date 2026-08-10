@@ -166,10 +166,11 @@ function useHotkeyHandler() {
   const [activeSymbol]  = useActiveSymbol();
   const [activeAccount] = useActiveAccount();
   const [armed, setArmed] = api.jotai.useAtom(autoBeArmedAtom);
-  const positions = usePositions({ account: activeAccount });
+  const positions = usePositions({ includeMultipleAccounts: true });
   const firedRef  = React.useRef({});
 
-  // watcher — re-runs whenever positions/prices refresh
+  // watcher — re-runs whenever positions/prices refresh; covers every
+  // connected account, so switching symbol or account never pauses it
   React.useEffect(() => {
     const keys = Object.keys(armed || {});
     if (keys.length === 0) return;
@@ -177,13 +178,18 @@ function useHotkeyHandler() {
     const next = { ...armed };
     keys.forEach((key) => {
       const a = next[key];
-      if (!a || a.account !== activeAccount) return;   // other accounts: leave armed, can't see them here
+      if (!a) return;
       const p = positions.find((x) =>
         x.symbol === a.symbol && x.side === a.side && (x.account == null || x.account === a.account)
       );
       if (!p || !p.contracts) {
-        delete next[key];                              // position closed — disarm
-        changed = true;
+        // disarm only when we can actually see this account's data —
+        // otherwise a disconnected account would wrongly lose its arm
+        const accountVisible = a.account === activeAccount || positions.some((x) => x.account === a.account);
+        if (accountVisible) {
+          delete next[key];                            // position closed — disarm
+          changed = true;
+        }
         return;
       }
       const mark = p.ticker?.mark || p.ticker?.last;

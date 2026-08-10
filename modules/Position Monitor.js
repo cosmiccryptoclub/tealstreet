@@ -177,6 +177,21 @@ const Component = () => {
     return map;
   }, [openOrders]);
 
+  // armed auto-BE state written by the Auto Breakeven hotkey (shared storage
+  // atom, key auto-be-armed-v1) — read fresh each render so it stays live
+  const autoBeArmed = (() => {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.indexOf('auto-be-armed-v1') !== -1) {
+          const v = JSON.parse(localStorage.getItem(k));
+          return v && typeof v === 'object' ? v : {};
+        }
+      }
+    } catch (e) { /* storage unavailable — no indicator */ }
+    return {};
+  })();
+
   const accountBal    = balance?.total || 0;
   const marginUsed    = balance?.used  || 0;
   const marginFree    = balance?.free  || 0;
@@ -299,8 +314,24 @@ const Component = () => {
       title: 'Stop Loss',
       key: 'sl',
       render: (_, r) => {
-        const sl = slMap[`${r.symbol}-${r.side}`];
-        if (!sl) return h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, '⚠ No SL');
+        const sl     = slMap[`${r.symbol}-${r.side}`];
+        const market = utils.getMarket(r.symbol, r.account);
+        const tick   = market?.precision?.price || 0;
+
+        // armed auto-BE indicator (state shared with the Auto Breakeven hotkey)
+        const beArm = autoBeArmed[`${r.account}|${r.symbol}|${r.side}`];
+        const beArmLine = beArm ? h('div', { style: { fontSize: 10, color: '#faad14' } },
+          '⏳ auto-BE @ ' + utils.formatNumber(utils.math.adjust(
+            (r.entryPrice || 0) * (r.side === PositionSide.Long ? 1 + beArm.triggerPct / 100 : 1 - beArm.triggerPct / 100),
+            tick
+          )) + ' (' + beArm.triggerPct + '%)'
+        ) : null;
+
+        if (!sl) return h('div', null,
+          h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, '⚠ No SL'),
+          beArmLine
+        );
+
         const curPrice = r.ticker?.mark || r.ticker?.last || r.entryPrice;
         const distPct  = curPrice > 0 ? (Math.abs(curPrice - sl.price) / curPrice) * 100 : 0;
         const risk     = slRiskUsd(r, sl) || 0;
@@ -309,7 +340,6 @@ const Component = () => {
         // SL size vs position size — flag when the SL no longer covers the position
         const posNative = r.extra?.contractsNative || r.contracts;
         const slTotal   = slTotalMap[`${r.symbol}-${r.side}`] || 0;
-        const market    = utils.getMarket(r.symbol, r.account);
         const step      = market?.precision?.amount || 0;
         const tol       = Math.max(step * 0.5, posNative * 0.001);
         const mismatch  = posNative > 0 && slTotal > 0 && Math.abs(slTotal - posNative) > tol;
@@ -321,6 +351,7 @@ const Component = () => {
           risk > 0
             ? h('div', { style: { fontSize: 11, color: '#fa8c16' } }, '-' + fmtUsd(risk) + ' (' + riskPct.toFixed(2) + '% acct)')
             : h('div', { style: { fontSize: 11, color: '#3f8600' } }, 'locks +' + fmtUsd(-risk) + ' (' + riskPct.toFixed(2) + '% acct)'),
+          beArmLine,
           mismatch && h(Button, {
             size: 'small',
             danger: true,
