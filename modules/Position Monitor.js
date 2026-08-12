@@ -118,6 +118,9 @@ const Component = () => {
   const [runnerPct, setRunnerPct]   = useState(5);
   const [runnerBusy, setRunnerBusy] = useState(false);
 
+  // table filters (toggle chips — active ones AND together)
+  const [filters, setFilters] = useState({});
+
   const positions = hooks.usePositions({ account: activeAccount });
   const balance   = hooks.useBalance(activeAccount);
 
@@ -226,6 +229,32 @@ const Component = () => {
     return null;
   };
 
+  // per-position helpers shared by sorters and filters
+  const covOf   = (p) => { const co = closeOrdersMap[`${p.symbol}-${p.side}`]; return p.contracts > 0 && co ? (co.amount / p.contracts) * 100 : 0; };
+  const riskOf  = (p) => { const r = slRiskUsd(p, slMap[`${p.symbol}-${p.side}`]); return r == null ? Number.MAX_VALUE : r; };
+  const totalOf = (p) => (p.realizedPnl || 0) + (p.unrealizedPnl || 0) + (accruedFunding(p) || 0);
+
+  const filterDefs = [
+    { key: 'noSL',     label: 'No SL',
+      test: (p) => !slMap[`${p.symbol}-${p.side}`] },
+    { key: 'noTP',     label: 'No TP',
+      test: (p) => { const co = closeOrdersMap[`${p.symbol}-${p.side}`]; return !co || co.amount <= 0; } },
+    { key: 'lowTP',    label: 'TP < 30%',
+      test: (p) => covOf(p) < 30 },
+    { key: 'riskFree', label: 'Risk-free',
+      // worst case (SL fills) still leaves the trade net-positive:
+      // realised + funding covers the loss between entry and SL
+      test: (p) => {
+        const risk = slRiskUsd(p, slMap[`${p.symbol}-${p.side}`]);
+        if (risk == null) return false;
+        return (p.realizedPnl || 0) + (accruedFunding(p) || 0) >= risk;
+      } },
+  ];
+  const activeFilters  = filterDefs.filter((f) => filters[f.key]);
+  const shownPositions = activeFilters.length
+    ? positions.filter((p) => activeFilters.every((f) => f.test(p)))
+    : positions;
+
   const stats = useMemo(() => {
     let totalPnl = 0, totalNotional = 0, totalRisk = 0, lockedProfit = 0;
     let noSlCount = 0, fundingDaily = 0, fundingAccrued = 0, fundingAccruedKnown = false;
@@ -255,6 +284,7 @@ const Component = () => {
     {
       title: 'Position',
       key: 'position',
+      sorter: (a, b) => (a.symbol || '').localeCompare(b.symbol || ''),
       render: (_, r) => {
         const f = fundingInfo(r);
         const paying = f && f.dailyUsd > 0;
@@ -263,7 +293,14 @@ const Component = () => {
         return h(Space, { direction: 'vertical', size: 2 },
           h(Tag, { color: r.side === PositionSide.Long ? 'green' : 'red', style: { margin: 0 } },
             r.side === PositionSide.Long ? 'LONG' : 'SHORT'),
-          h('strong', { style: { fontSize: 12 } }, r.symbol),
+          h('strong', {
+            style: { fontSize: 12, cursor: 'pointer', textDecoration: 'underline dotted' },
+            title: 'Switch chart to ' + r.symbol,
+            onClick: () => {
+              try { utils.setActiveSymbol(r.symbol, r.account); }
+              catch (e) { api.toast.error('Could not switch symbol: ' + (e?.message || e)); }
+            },
+          }, r.symbol),
           f && h('div', { style: { fontSize: 11, color: fundColor } }, (f.rate * 100).toFixed(4) + '%'),
           f && h('div', { style: { fontSize: 11, color: fundColor } },
             dailyTiny
@@ -276,6 +313,7 @@ const Component = () => {
     {
       title: 'Size / % Acct',
       key: 'size',
+      sorter: (a, b) => (a.notional || 0) - (b.notional || 0),
       render: (_, r) => {
         const pct  = accountBal > 0 ? (r.notional / accountBal) * 100 : 0;
         const base = utils.getMarket(r.symbol, r.account)?.base || '';
@@ -289,6 +327,7 @@ const Component = () => {
     {
       title: 'PnL / ROE / R',
       key: 'pnl',
+      sorter: (a, b) => (a.unrealizedPnl || 0) - (b.unrealizedPnl || 0),
       render: (_, r) => {
         const initialMargin  = (r.contracts * r.entryPrice) / (r.leverage || 1);
         const roe            = initialMargin > 0 ? (r.unrealizedPnl / initialMargin) * 100 : 0;
@@ -313,6 +352,7 @@ const Component = () => {
     {
       title: 'Stop Loss',
       key: 'sl',
+      sorter: (a, b) => riskOf(a) - riskOf(b),
       render: (_, r) => {
         const sl     = slMap[`${r.symbol}-${r.side}`];
         const market = utils.getMarket(r.symbol, r.account);
@@ -364,6 +404,7 @@ const Component = () => {
     {
       title: 'Close Orders',
       key: 'closeOrders',
+      sorter: (a, b) => covOf(a) - covOf(b),
       render: (_, r) => {
         const co = closeOrdersMap[`${r.symbol}-${r.side}`];
         if (!co || co.amount <= 0) return h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, '⚠ No TP');
@@ -390,6 +431,7 @@ const Component = () => {
     {
       title: 'Realised / B/E',
       key: 'realised',
+      sorter: (a, b) => totalOf(a) - totalOf(b),
       render: (_, r) => {
         const realised  = r.realizedPnl || 0;
         const funding   = accruedFunding(r);
@@ -490,14 +532,29 @@ const Component = () => {
         }, 'Σ ' + (stats.fundingAccrued < 0 ? '-' : '+') + fmtUsd(Math.abs(stats.fundingAccrued)) + ' paid on open positions')
       )
     ),
+    h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' } },
+      h('span', { style: { fontSize: 11, opacity: 0.6 } }, 'Filter:'),
+      filterDefs.map((f) => h(Button, {
+        key: f.key,
+        size: 'small',
+        type: filters[f.key] ? 'primary' : 'default',
+        style: { fontSize: 11 },
+        onClick: () => setFilters({ ...filters, [f.key]: !filters[f.key] }),
+      }, f.label)),
+      activeFilters.length > 0 && h(Button, {
+        size: 'small',
+        style: { fontSize: 11 },
+        onClick: () => setFilters({}),
+      }, 'Clear · showing ' + shownPositions.length + '/' + positions.length)
+    ),
     h(Table, {
-      dataSource: positions,
+      dataSource: shownPositions,
       columns: columns,
       rowKey: (r) => `${r.account}-${r.symbol}-${r.side}`,
       pagination: false,
       size: 'small',
       scroll: { x: 'max-content' },
-      locale: { emptyText: 'No open positions' },
+      locale: { emptyText: activeFilters.length ? 'No positions match the filters' : 'No open positions' },
     }),
     runnerFor && (() => {
       const r          = runnerFor;
