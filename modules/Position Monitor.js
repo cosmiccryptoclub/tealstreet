@@ -1,11 +1,20 @@
 const { antd, hooks, utils, components, constants } = api;
-const { useMemo, useState } = React;
+const { useMemo, useState, useEffect, useRef } = React;
 const h = React.createElement;
 const { Table, Tag, Card, Row, Col, Statistic, Space, Button } = antd;
 const { ColoredNumber } = components;
 const { PositionSide, OrderSide, OrderType, OrderStopTriggerType } = constants;
 
 const FUNDING_PAYMENTS_PER_DAY = 3;
+
+// ── ALERTS & FLAGS ───────────────────────────────────────────
+const ALERT_LIQ_WARN_PCT   = 15;  // liq closer than this % of price → orange
+const ALERT_LIQ_DANGER_PCT = 8;   // liq closer than this → red + toast
+const ALERT_NO_SL_MIN      = 15;  // minutes a position may sit without an SL before a toast
+const ALERT_TOTAL_RISK_PCT = 15;  // total risk above this % of account → toast
+const ALERT_COOLDOWN_MIN   = 10;  // minimum minutes between repeats of the same alert
+const STALE_POS_MIN        = 60;  // age with no SL and no TP → stale flag
+// ─────────────────────────────────────────────────────────────
 
 // cancel all SLs on this position's side and re-place one at the same
 // trigger price sized to the full current position
@@ -121,6 +130,13 @@ const Component = () => {
   // table filters (toggle chips — active ones AND together)
   const [filters, setFilters] = useState({});
 
+  // compact mode — per-row overrides on top of a global default
+  const [defaultCompact, setDefaultCompact] = useState(false);
+  const [compactOv, setCompactOv]           = useState({});
+  const rowKeyOf     = (r) => `${r.account}-${r.symbol}-${r.side}`;
+  const isCompact    = (r) => { const k = rowKeyOf(r); return compactOv[k] != null ? compactOv[k] : defaultCompact; };
+  const toggleCompact = (r) => { const k = rowKeyOf(r); setCompactOv({ ...compactOv, [k]: !isCompact(r) }); };
+
   const positions = hooks.usePositions({ account: activeAccount });
   const balance   = hooks.useBalance(activeAccount);
 
@@ -229,19 +245,78 @@ const Component = () => {
     return null;
   };
 
-  // per-position helpers shared by sorters and filters
+  // per-position helpers shared by sorters, filters and renders
   const covOf   = (p) => { const co = closeOrdersMap[`${p.symbol}-${p.side}`]; return p.contracts > 0 && co ? (co.amount / p.contracts) * 100 : 0; };
   const riskOf  = (p) => { const r = slRiskUsd(p, slMap[`${p.symbol}-${p.side}`]); return r == null ? Number.MAX_VALUE : r; };
   const totalOf = (p) => (p.realizedPnl || 0) + (p.unrealizedPnl || 0) + (accruedFunding(p) || 0);
 
+  // PnL banked if every TP fills (vs entry) — derivable from the aggregates
+  const tpPnlOf = (p) => {
+    const co = closeOrdersMap[`${p.symbol}-${p.side}`];
+    if (!co || co.amount <= 0 || !p.entryPrice) return null;
+    return p.side === PositionSide.Long
+      ? co.notional - p.entryPrice * co.amount
+      : p.entryPrice * co.amount - co.notional;
+  };
+
+  const liqInfo = (p) => {
+    const lp = p.liquidationPrice;
+    if (!lp || lp <= 0) return null;
+    const mark = p.ticker?.mark || p.ticker?.last || p.entryPrice;
+    if (!mark) return null;
+    const distPct = (Math.abs(mark - lp) / mark) * 100;
+    return { price: lp, distPct, danger: distPct < ALERT_LIQ_DANGER_PCT, warn: distPct < ALERT_LIQ_WARN_PCT };
+  };
+
+  const posOpenTime = (p) => {
+    const src = p.info || {};
+    for (const k of ['cTime', 'createdTime', 'createTime', 'ctime', 'openTime']) {
+      if (k in src) {
+        const n = parseInt(src[k], 10);
+        if (Number.isFinite(n) && n > 1e12 && n < 1e13) return n;
+      }
+    }
+    return null;
+  };
+  const fmtAge = (ms) => {
+    const m = Math.floor(ms / 60000);
+    if (m < 60) return m + 'm';
+    const hh = Math.floor(m / 60);
+    if (hh < 24) return hh + 'h ' + (m % 60) + 'm';
+    return Math.floor(hh / 24) + 'd ' + (hh % 24) + 'h';
+  };
+
+  // small SL → price → TP bar (expanded rows): red end = stop, green end = avg TP
+  const rangeBar = (p) => {
+    const sl = slMap[`${p.symbol}-${p.side}`];
+    const co = closeOrdersMap[`${p.symbol}-${p.side}`];
+    if (!sl || !co || co.amount <= 0) return null;
+    const avgTp = co.notional / co.amount;
+    const mark  = p.ticker?.mark || p.ticker?.last || p.entryPrice;
+    const lo = Math.min(sl.price, avgTp);
+    const hi = Math.max(sl.price, avgTp);
+    if (!(hi > lo) || !mark) return null;
+    const pct = (v) => Math.max(0, Math.min(100, ((v - lo) / (hi - lo)) * 100));
+    const slLeft = sl.price === lo;
+    return h('div', {
+      style: { position: 'relative', height: 6, background: '#333', borderRadius: 3, marginTop: 6, maxWidth: 130 },
+      title: 'SL (red) ↔ avg TP (green) · grey notch = entry · blue dot = current price',
+    },
+      h('div', { style: Object.assign({ position: 'absolute', width: 4, top: 0, bottom: 0, background: '#ff4d4f', borderRadius: 3 }, slLeft ? { left: 0 } : { right: 0 }) }),
+      h('div', { style: Object.assign({ position: 'absolute', width: 4, top: 0, bottom: 0, background: '#3f8600', borderRadius: 3 }, slLeft ? { right: 0 } : { left: 0 }) }),
+      h('div', { style: { position: 'absolute', left: 'calc(' + pct(p.entryPrice) + '% - 1px)', top: -2, bottom: -2, width: 2, background: '#888' } }),
+      h('div', { style: { position: 'absolute', left: 'calc(' + pct(mark) + '% - 4px)', top: -1, width: 8, height: 8, borderRadius: 4, background: '#0ba7da' } })
+    );
+  };
+
   const filterDefs = [
-    { key: 'noSL',     label: 'No SL',
+    { key: 'noSL',     label: 'No SL',   tip: 'Positions without any stop loss',
       test: (p) => !slMap[`${p.symbol}-${p.side}`] },
-    { key: 'noTP',     label: 'No TP',
+    { key: 'noTP',     label: 'No TP',   tip: 'Positions without any take-profit orders',
       test: (p) => { const co = closeOrdersMap[`${p.symbol}-${p.side}`]; return !co || co.amount <= 0; } },
-    { key: 'lowTP',    label: 'TP < 30%',
+    { key: 'lowTP',    label: 'TP < 30%', tip: 'TP coverage below 30% of the position size',
       test: (p) => covOf(p) < 30 },
-    { key: 'riskFree', label: 'Risk-free',
+    { key: 'riskFree', label: 'Risk-free', tip: 'Realised PnL + funding already covers the loss if the SL fills — the trade can no longer end net-negative',
       // worst case (SL fills) still leaves the trade net-positive:
       // realised + funding covers the loss between entry and SL
       test: (p) => {
@@ -257,65 +332,160 @@ const Component = () => {
 
   const stats = useMemo(() => {
     let totalPnl = 0, totalNotional = 0, totalRisk = 0, lockedProfit = 0;
-    let noSlCount = 0, fundingDaily = 0, fundingAccrued = 0, fundingAccruedKnown = false;
+    let noSlCount = 0, noTpCount = 0, fundingDaily = 0, fundingAccrued = 0, fundingAccruedKnown = false;
+    let bestTotal = 0, longNot = 0, shortNot = 0, topNot = 0, topSym = '';
     positions.forEach((p) => {
       totalPnl      += p.unrealizedPnl || 0;
       totalNotional += p.notional || 0;
+      if (p.side === PositionSide.Long) longNot += p.notional || 0; else shortNot += p.notional || 0;
+      if ((p.notional || 0) > topNot) { topNot = p.notional || 0; topSym = p.symbol; }
       const risk = slRiskUsd(p, slMap[`${p.symbol}-${p.side}`]);
       if (risk == null) noSlCount += 1;
       else if (risk > 0) totalRisk += risk;
       else lockedProfit += -risk;
+      const tpPnl = tpPnlOf(p);
+      if (tpPnl == null) noTpCount += 1; else bestTotal += tpPnl;
       const f = fundingInfo(p);
       if (f) fundingDaily += f.dailyUsd;
       const acc = accruedFunding(p);
       if (acc != null) { fundingAccrued += acc; fundingAccruedKnown = true; }
     });
+    const worstNet = lockedProfit - totalRisk;   // book outcome if every SL fills (vs entry)
     return {
-      totalPnl, totalNotional, totalRisk, lockedProfit,
-      noSlCount, fundingDaily, fundingAccrued, fundingAccruedKnown,
+      totalPnl, totalNotional, totalRisk, lockedProfit, worstNet, bestTotal,
+      noSlCount, noTpCount, fundingDaily, fundingAccrued, fundingAccruedKnown,
+      longNot, shortNot, topNot, topSym,
+      longPct:          totalNotional > 0 ? (longNot / totalNotional) * 100 : 0,
+      topPct:           totalNotional > 0 ? (topNot / totalNotional) * 100 : 0,
+      bookRR:           totalRisk - lockedProfit > 0 && bestTotal > 0 ? bestTotal / (totalRisk - lockedProfit) : null,
       totalPnlPct:      accountBal > 0 ? (totalPnl / accountBal) * 100 : 0,
       totalNotionalPct: accountBal > 0 ? (totalNotional / accountBal) * 100 : 0,
       totalRiskPct:     accountBal > 0 ? (totalRisk / accountBal) * 100 : 0,
+      bestTotalPct:     accountBal > 0 ? (bestTotal / accountBal) * 100 : 0,
       fundingDailyPct:  accountBal > 0 ? (fundingDaily / accountBal) * 100 : 0,
     };
-  }, [positions, slMap, accountBal]);
+  }, [positions, slMap, closeOrdersMap, accountBal]);
+
+  // day / week PnL — snapshot equity on the first render of each local day
+  // and each week (Monday start)
+  let dayStart = null, weekStart = null;
+  try {
+    const now   = new Date();
+    const today = now.toLocaleDateString('en-CA');
+    const mon   = new Date(now);
+    mon.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+    const weekOf = mon.toLocaleDateString('en-CA');
+
+    const savedD = JSON.parse(localStorage.getItem('pm-day-equity-v1') || 'null');
+    if (!savedD || savedD.date !== today) {
+      if (accountBal > 0) {
+        localStorage.setItem('pm-day-equity-v1', JSON.stringify({ date: today, equity: accountBal }));
+        dayStart = accountBal;
+      }
+    } else {
+      dayStart = savedD.equity;
+    }
+
+    const savedW = JSON.parse(localStorage.getItem('pm-week-equity-v1') || 'null');
+    if (!savedW || savedW.week !== weekOf) {
+      if (accountBal > 0) {
+        localStorage.setItem('pm-week-equity-v1', JSON.stringify({ week: weekOf, equity: accountBal }));
+        weekStart = accountBal;
+      }
+    } else {
+      weekStart = savedW.equity;
+    }
+  } catch (e) { /* storage unavailable */ }
+  const dayPnl  = dayStart  && accountBal > 0 ? accountBal - dayStart  : null;
+  const weekPnl = weekStart && accountBal > 0 ? accountBal - weekStart : null;
+
+  // alert toasts with per-alert cooldowns
+  const alertLast = useRef({});
+  useEffect(() => {
+    const now = Date.now();
+    const fire = (key, msg) => {
+      if (alertLast.current[key] && now - alertLast.current[key] < ALERT_COOLDOWN_MIN * 60000) return;
+      alertLast.current[key] = now;
+      api.toast.warning(msg);
+    };
+    positions.forEach((p) => {
+      const key = `${p.account}-${p.symbol}-${p.side}`;
+      const li = liqInfo(p);
+      if (li && li.danger) fire('liq-' + key, '⚠ ' + p.symbol + ' liquidation only ' + li.distPct.toFixed(1) + '% away');
+      if (!slMap[`${p.symbol}-${p.side}`]) {
+        const t = posOpenTime(p);
+        if (t && now - t > ALERT_NO_SL_MIN * 60000) {
+          fire('nosl-' + key, '⚠ ' + p.symbol + ' has no stop loss (' + fmtAge(now - t) + ' old)');
+        }
+      }
+    });
+    if (stats.totalRiskPct > ALERT_TOTAL_RISK_PCT) {
+      fire('totalrisk', '⚠ Total risk is ' + stats.totalRiskPct.toFixed(1) + '% of account');
+    }
+  });
 
   const columns = [
     {
-      title: 'Position',
+      title: h('span', { title: 'Side, ticker (click to switch chart), funding rate and daily cost, position age. Caret compacts the row.' }, 'Position'),
       key: 'position',
       sorter: (a, b) => (a.symbol || '').localeCompare(b.symbol || ''),
       render: (_, r) => {
+        const caret = h('span', {
+          style: { cursor: 'pointer', opacity: 0.6, fontSize: 10, marginRight: 5, userSelect: 'none' },
+          title: isCompact(r) ? 'Expand' : 'Compact',
+          onClick: () => toggleCompact(r),
+        }, isCompact(r) ? '▸' : '▾');
+        const symEl = h('strong', {
+          style: { fontSize: 12, cursor: 'pointer', textDecoration: 'underline dotted' },
+          title: 'Switch chart to ' + r.symbol,
+          onClick: () => {
+            try { utils.setActiveSymbol(r.symbol, r.account); }
+            catch (e) { api.toast.error('Could not switch symbol: ' + (e?.message || e)); }
+          },
+        }, r.symbol);
+        const sideTag = h(Tag, { color: r.side === PositionSide.Long ? 'green' : 'red', style: { margin: 0 } },
+          r.side === PositionSide.Long ? 'LONG' : 'SHORT');
+
+        if (isCompact(r)) return h('div', { style: { whiteSpace: 'nowrap' } }, caret, sideTag, ' ', symEl);
+
         const f = fundingInfo(r);
         const paying = f && f.dailyUsd > 0;
         const dailyTiny = f && Math.abs(f.dailyUsd) < 0.005;
         const fundColor = paying ? '#fa8c16' : '#3f8600';
+        const t = posOpenTime(r);
+        const age = t ? Date.now() - t : null;
+        const co = closeOrdersMap[`${r.symbol}-${r.side}`];
+        const stale = age != null && age > STALE_POS_MIN * 60000 &&
+          !slMap[`${r.symbol}-${r.side}`] && (!co || co.amount <= 0);
         return h(Space, { direction: 'vertical', size: 2 },
-          h(Tag, { color: r.side === PositionSide.Long ? 'green' : 'red', style: { margin: 0 } },
-            r.side === PositionSide.Long ? 'LONG' : 'SHORT'),
-          h('strong', {
-            style: { fontSize: 12, cursor: 'pointer', textDecoration: 'underline dotted' },
-            title: 'Switch chart to ' + r.symbol,
-            onClick: () => {
-              try { utils.setActiveSymbol(r.symbol, r.account); }
-              catch (e) { api.toast.error('Could not switch symbol: ' + (e?.message || e)); }
-            },
-          }, r.symbol),
+          h('div', null, caret, sideTag),
+          symEl,
           f && h('div', { style: { fontSize: 11, color: fundColor } }, (f.rate * 100).toFixed(4) + '%'),
           f && h('div', { style: { fontSize: 11, color: fundColor } },
             dailyTiny
               ? privacy('<$0.01') + '/day'
               : (paying ? '-' : '+') + fmtUsd(Math.abs(f.dailyUsd)) + '/day'
+          ),
+          age != null && h('div', {
+            style: { fontSize: 10, opacity: 0.55 },
+            title: 'Time since the position was opened. Stale = older than ' + STALE_POS_MIN + 'min with no SL and no TP.',
+          },
+            '⏱ ' + fmtAge(age),
+            stale && h('span', { style: { color: '#ff4d4f', fontWeight: 600 } }, ' · stale')
           )
         );
       },
     },
     {
-      title: 'Size / % Acct',
+      title: h('span', { title: 'Position size in coin, notional in USD, and exposure as % of account equity.' }, 'Size / % Acct'),
       key: 'size',
       sorter: (a, b) => (a.notional || 0) - (b.notional || 0),
       render: (_, r) => {
         const pct  = accountBal > 0 ? (r.notional / accountBal) * 100 : 0;
+        if (isCompact(r)) return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap' } },
+          fmtUsd(r.notional),
+          h('span', { style: { fontSize: 11, color: '#faad14' } }, ' · ' + pct.toFixed(1) + '%')
+        );
         const base = utils.getMarket(r.symbol, r.account)?.base || '';
         return h('div', null,
           h('div', null, fmtAmt(r.contracts) + (base ? ' ' + base : '')),
@@ -325,12 +495,18 @@ const Component = () => {
       },
     },
     {
-      title: 'PnL / ROE / R',
+      title: h('span', { title: 'Unrealised PnL · return on initial margin · % of account · R = current PnL vs SL risk · R:R = planned TP profit vs SL risk.' }, 'PnL / ROE / R'),
       key: 'pnl',
       sorter: (a, b) => (a.unrealizedPnl || 0) - (b.unrealizedPnl || 0),
       render: (_, r) => {
         const initialMargin  = (r.contracts * r.entryPrice) / (r.leverage || 1);
         const roe            = initialMargin > 0 ? (r.unrealizedPnl / initialMargin) * 100 : 0;
+        if (isCompact(r)) {
+          const up = (r.unrealizedPnl || 0) >= 0;
+          return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap', color: up ? '#3f8600' : '#cf1322' } },
+            fmtUsd(r.unrealizedPnl) + ' (' + roe.toFixed(0) + '%)'
+          );
+        }
         const pnlAcctPct     = accountBal > 0 ? ((r.unrealizedPnl || 0) / accountBal) * 100 : 0;
         const risk           = slRiskUsd(r, slMap[`${r.symbol}-${r.side}`]);
         const riskIsMeaningful = risk != null && risk > 0.01;
@@ -338,6 +514,25 @@ const Component = () => {
         const rLabel         = rMultiple != null
           ? (Math.abs(rMultiple) > 99 ? (rMultiple > 0 ? '>99' : '<-99') : rMultiple.toFixed(2)) + 'R'
           : null;
+
+        // planned reward:risk — TP ladder PnL vs loss at SL
+        const tpPnl = tpPnlOf(r);
+        const rr    = riskIsMeaningful && tpPnl != null && tpPnl > 0 ? tpPnl / risk : null;
+
+        // TP sanity — average TP worse than historical breakeven
+        let tpBelowBE = false;
+        try {
+          const co = closeOrdersMap[`${r.symbol}-${r.side}`];
+          if (co && co.amount > 0) {
+            const histPos = utils.getHistoricalPosition(r.account, r.symbol, r.side);
+            const be = histPos ? utils.getBreakevenPrice(histPos) : null;
+            if (be != null && be > 0) {
+              const avgTp = co.notional / co.amount;
+              tpBelowBE = r.side === PositionSide.Long ? avgTp < be : avgTp > be;
+            }
+          }
+        } catch (e) { /* breakeven unavailable */ }
+
         return h(ColoredNumber, { value: r.unrealizedPnl },
           h('div', null, fmtUsd(r.unrealizedPnl)),
           h('div', { style: { fontSize: 11, opacity: 0.8 } }, roe.toFixed(2) + '% ROE'),
@@ -345,12 +540,17 @@ const Component = () => {
           rLabel && h('div', {
             style: { fontSize: 11, fontWeight: 600, color: rMultiple >= 1 ? '#3f8600' : rMultiple >= 0 ? '#faad14' : '#cf1322' }
           }, rLabel),
-          risk != null && !riskIsMeaningful && h('div', { style: { fontSize: 11, fontWeight: 600, color: '#3f8600' } }, 'risk-free')
+          risk != null && !riskIsMeaningful && h('div', { style: { fontSize: 11, fontWeight: 600, color: '#3f8600' } }, 'risk-free'),
+          rr != null && h('div', {
+            style: { fontSize: 11, color: rr >= 2 ? '#3f8600' : rr >= 1 ? '#faad14' : '#cf1322' },
+            title: 'Planned reward : risk — profit if the whole TP ladder fills vs loss if the SL fills',
+          }, 'R:R ' + rr.toFixed(1)),
+          tpBelowBE && h('div', { style: { fontSize: 11, fontWeight: 600, color: '#ff4d4f' } }, '⚠ avg TP below B/E')
         );
       },
     },
     {
-      title: 'Stop Loss',
+      title: h('span', { title: 'Stop price, distance from mark, dollar risk (or locked profit), liquidation distance, and the SL → price → TP bar. Sorts by dollar risk; no-SL rows sort last.' }, 'Stop Loss'),
       key: 'sl',
       sorter: (a, b) => riskOf(a) - riskOf(b),
       render: (_, r) => {
@@ -367,15 +567,38 @@ const Component = () => {
           )) + ' (' + beArm.triggerPct + '%)'
         ) : null;
 
+        const li = liqInfo(r);
+        const liqLine = li ? h('div', {
+          style: { fontSize: 10, color: li.danger ? '#ff4d4f' : li.warn ? '#fa8c16' : undefined,
+                   opacity: li.warn ? 1 : 0.55, fontWeight: li.danger ? 600 : undefined },
+          title: 'Liquidation price and its distance from the current mark price',
+        }, 'liq ' + utils.formatNumber(li.price) + ' · ' + li.distPct.toFixed(1) + '% away') : null;
+
+        const risk     = sl ? (slRiskUsd(r, sl) || 0) : 0;
+        const riskPct  = accountBal > 0 ? (Math.abs(risk) / accountBal) * 100 : 0;
+
+        if (isCompact(r)) {
+          if (!sl) return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap' } },
+            h('span', { style: { color: '#ff4d4f' } }, '⚠ No SL'),
+            li && li.danger && h('span', { style: { color: '#ff4d4f', fontWeight: 600 } }, ' · liq!')
+          );
+          return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap' } },
+            h('span', { style: { color: '#ff4d4f' } }, utils.formatNumber(sl.price)),
+            h('span', { style: { fontSize: 11, color: risk > 0 ? '#fa8c16' : '#3f8600' } },
+              risk > 0 ? ' · -' + riskPct.toFixed(1) + '%' : ' · locked'),
+            beArm && h('span', { style: { fontSize: 11, color: '#faad14' } }, ' ⏳'),
+            li && li.danger && h('span', { style: { color: '#ff4d4f', fontWeight: 600 } }, ' · liq!')
+          );
+        }
+
         if (!sl) return h('div', null,
           h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, '⚠ No SL'),
-          beArmLine
+          beArmLine,
+          liqLine
         );
 
         const curPrice = r.ticker?.mark || r.ticker?.last || r.entryPrice;
         const distPct  = curPrice > 0 ? (Math.abs(curPrice - sl.price) / curPrice) * 100 : 0;
-        const risk     = slRiskUsd(r, sl) || 0;
-        const riskPct  = accountBal > 0 ? (Math.abs(risk) / accountBal) * 100 : 0;
 
         // SL size vs position size — flag when the SL no longer covers the position
         const posNative = r.extra?.contractsNative || r.contracts;
@@ -392,6 +615,8 @@ const Component = () => {
             ? h('div', { style: { fontSize: 11, color: '#fa8c16' } }, '-' + fmtUsd(risk) + ' (' + riskPct.toFixed(2) + '% acct)')
             : h('div', { style: { fontSize: 11, color: '#3f8600' } }, 'locks +' + fmtUsd(-risk) + ' (' + riskPct.toFixed(2) + '% acct)'),
           beArmLine,
+          liqLine,
+          rangeBar(r),
           mismatch && h(Button, {
             size: 'small',
             danger: true,
@@ -402,11 +627,18 @@ const Component = () => {
       },
     },
     {
-      title: 'Close Orders',
+      title: h('span', { title: 'Take-profit orders resting: total in coin and USD, order count, and coverage as % of position size.' }, 'Close Orders'),
       key: 'closeOrders',
       sorter: (a, b) => covOf(a) - covOf(b),
       render: (_, r) => {
         const co = closeOrdersMap[`${r.symbol}-${r.side}`];
+        if (isCompact(r)) {
+          if (!co || co.amount <= 0) return h('span', { style: { color: '#ff4d4f', fontSize: 12, whiteSpace: 'nowrap' } }, '⚠ No TP');
+          const cov = r.contracts > 0 ? (co.amount / r.contracts) * 100 : 0;
+          const covColor = cov > 100.5 ? '#ff4d4f' : cov >= 99.5 ? '#3f8600' : cov > 0 ? '#fa8c16' : '#ff4d4f';
+          return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap', color: covColor } },
+            cov.toFixed(0) + '% TP · ' + co.count + ' ord');
+        }
         if (!co || co.amount <= 0) return h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, '⚠ No TP');
         const coverage      = r.contracts > 0 ? (co.amount / r.contracts) * 100 : 0;
         const overCovered   = coverage > 100.5;
@@ -429,10 +661,15 @@ const Component = () => {
       },
     },
     {
-      title: 'Realised / B/E',
+      title: h('span', { title: 'Realised PnL, funding paid/received on this position, combined total (realised + funding + unrealised), and the historical breakeven price.' }, 'Realised / B/E'),
       key: 'realised',
       sorter: (a, b) => totalOf(a) - totalOf(b),
       render: (_, r) => {
+        if (isCompact(r)) {
+          const tot = totalOf(r);
+          return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap', color: tot >= 0 ? '#3f8600' : '#cf1322' } },
+            'Σ ' + fmtUsd(tot));
+        }
         const realised  = r.realizedPnl || 0;
         const funding   = accruedFunding(r);
         const totalPnl  = realised + (r.unrealizedPnl || 0) + (funding || 0);
@@ -459,7 +696,7 @@ const Component = () => {
 
   const fundingPaying = stats.fundingDaily > 0;
 
-  const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 };
+  const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8, marginBottom: 12 };
 
   return h('div', { style: { padding: 12 } },
     h('style', null,
@@ -471,12 +708,14 @@ const Component = () => {
     ),
     h('div', { style: gridStyle },
       h(Card, { size: 'small' },
-        h(Statistic, { title: 'Balance', value: privacyMode ? MASK : accountBal, precision: 2, prefix: privacyMode ? undefined : '$' }),
+        h(Statistic, {
+          title: h('span', { title: 'Account equity including unrealised PnL. Line below = free margin available for new positions.' }, 'Balance'),
+          value: privacyMode ? MASK : accountBal, precision: 2, prefix: privacyMode ? undefined : '$' }),
         h('div', { style: { fontSize: 11, opacity: 0.7, marginTop: 2 } }, fmtUsd(marginFree) + ' free')
       ),
       h(Card, { size: 'small' },
         h(Statistic, {
-          title: 'Unrealised PnL',
+          title: h('span', { title: 'Combined open-position PnL at current mark prices.' }, 'Unrealised PnL'),
           value: privacyMode ? MASK : stats.totalPnl,
           precision: 2,
           prefix: privacyMode ? undefined : '$',
@@ -487,12 +726,14 @@ const Component = () => {
         )
       ),
       h(Card, { size: 'small' },
-        h(Statistic, { title: 'Total Exposure', value: privacyMode ? MASK : stats.totalNotional, precision: 2, prefix: privacyMode ? undefined : '$' }),
+        h(Statistic, {
+          title: h('span', { title: 'Sum of position notionals — the leveraged size of the book, not the margin used. Can exceed 100% of account with leverage.' }, 'Total Exposure'),
+          value: privacyMode ? MASK : stats.totalNotional, precision: 2, prefix: privacyMode ? undefined : '$' }),
         h('div', { style: { fontSize: 11, opacity: 0.7, marginTop: 2 } }, stats.totalNotionalPct.toFixed(1) + '% of acct')
       ),
       h(Card, { size: 'small', style: { borderColor: stats.noSlCount > 0 || stats.totalRiskPct > 5 ? '#ff4d4f' : undefined } },
         h(Statistic, {
-          title: 'Total Risk',
+          title: h('span', { title: 'Loss vs entry if every stop loss fills. Locked = stops already beyond entry, guaranteeing profit. Positions without an SL are excluded (uncapped risk).' }, 'Total Risk'),
           value: stats.totalRiskPct,
           precision: 2,
           suffix: '% acct',
@@ -502,13 +743,49 @@ const Component = () => {
           fmtUsd(stats.totalRisk),
           stats.lockedProfit > 0 && h('span', { style: { color: '#3f8600' } }, ' · +' + fmtUsd(stats.lockedProfit) + ' locked')
         ),
+        h('div', {
+          style: { fontSize: 11, marginTop: 2, color: stats.worstNet >= 0 ? '#3f8600' : '#fa8c16' },
+          title: 'Net book outcome if every stop loss fills — locked profits offset the losses.',
+        },
+          'all SLs hit: ' + (stats.worstNet >= 0 ? '+' : '-') + fmtUsd(Math.abs(stats.worstNet))
+        ),
         stats.noSlCount > 0 && h('div', { style: { fontSize: 11, color: '#ff4d4f', marginTop: 2 } },
           '⚠ ' + stats.noSlCount + ' position' + (stats.noSlCount > 1 ? 's' : '') + ' without SL'
         )
       ),
+      h(Card, { size: 'small' },
+        h(Statistic, {
+          title: h('span', { title: 'Share of total exposure that is long vs short, in dollars below. Top = biggest single position as a share of all exposure.' }, 'Bias'),
+          value: stats.totalNotional > 0
+            ? (stats.longPct >= 50 ? stats.longPct.toFixed(0) + '% long' : (100 - stats.longPct).toFixed(0) + '% short')
+            : '—',
+          valueStyle: { color: stats.longPct >= 50 ? '#0ba7da' : '#fa6b67' },
+        }),
+        h('div', { style: { fontSize: 11, opacity: 0.7, marginTop: 2 } },
+          fmtUsd(stats.longNot) + ' long · ' + fmtUsd(stats.shortNot) + ' short'
+        ),
+        stats.topSym && h('div', { style: { fontSize: 11, marginTop: 2, color: stats.topPct > 50 ? '#fa8c16' : undefined, opacity: stats.topPct > 50 ? 1 : 0.7 } },
+          'top: ' + stats.topSym + ' ' + stats.topPct.toFixed(0) + '% of exposure'
+        )
+      ),
+      h(Card, { size: 'small' },
+        h(Statistic, {
+          title: h('span', { title: 'Equity change since the module first saw today / this week (Monday start). Deposits and withdrawals count as PnL here.' }, 'Today / Week'),
+          value: privacyMode ? MASK : dayPnl == null ? '—'
+            : (dayPnl >= 0 ? '+' : '-') + utils.formatCurrency(Math.abs(dayPnl)),
+          valueStyle: { color: dayPnl == null ? undefined : dayPnl >= 0 ? '#3f8600' : '#cf1322' },
+        }),
+        dayPnl != null && dayStart > 0 && h('div', {
+          style: { fontSize: 11, marginTop: 2, color: dayPnl >= 0 ? '#3f8600' : '#cf1322' }
+        }, ((dayPnl / dayStart) * 100).toFixed(2) + '% since day start'),
+        weekPnl != null && weekStart > 0 && h('div', {
+          style: { fontSize: 11, marginTop: 2, color: weekPnl >= 0 ? '#3f8600' : '#cf1322' }
+        }, 'week: ' + (weekPnl >= 0 ? '+' : '-') + fmtUsd(Math.abs(weekPnl)) +
+           ' (' + ((weekPnl / weekStart) * 100).toFixed(2) + '%)')
+      ),
       h(Card, { size: 'small', style: { borderColor: marginUtilPct > 80 ? '#ff4d4f' : undefined } },
         h(Statistic, {
-          title: 'Margin Used',
+          title: h('span', { title: 'Margin locked by open positions as a share of account equity.' }, 'Margin Used'),
           value: marginUtilPct,
           precision: 1,
           suffix: '%',
@@ -520,7 +797,7 @@ const Component = () => {
       ),
       h(Card, { size: 'small' },
         h(Statistic, {
-          title: 'Funding / Day',
+          title: h('span', { title: 'Projected funding paid (−) or received (+) per day at current rates across all positions. Σ = funding actually accrued on the open positions so far.' }, 'Funding / Day'),
           value: privacyMode ? MASK : (fundingPaying ? '-' : '+') + utils.formatCurrency(Math.abs(stats.fundingDaily)),
           valueStyle: { color: fundingPaying ? '#fa8c16' : '#3f8600' },
         }),
@@ -539,13 +816,26 @@ const Component = () => {
         size: 'small',
         type: filters[f.key] ? 'primary' : 'default',
         style: { fontSize: 11 },
+        title: f.tip,
         onClick: () => setFilters({ ...filters, [f.key]: !filters[f.key] }),
       }, f.label)),
       activeFilters.length > 0 && h(Button, {
         size: 'small',
         style: { fontSize: 11 },
         onClick: () => setFilters({}),
-      }, 'Clear · showing ' + shownPositions.length + '/' + positions.length)
+      }, 'Clear · showing ' + shownPositions.length + '/' + positions.length),
+      h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
+        h(Button, {
+          size: 'small', style: { fontSize: 11 },
+          title: 'Collapse every row to a single summary line (carets still override per row)',
+          onClick: () => { setDefaultCompact(true); setCompactOv({}); },
+        }, 'Compact all'),
+        h(Button, {
+          size: 'small', style: { fontSize: 11 },
+          title: 'Show full detail on every row',
+          onClick: () => { setDefaultCompact(false); setCompactOv({}); },
+        }, 'Expand all')
+      )
     ),
     h(Table, {
       dataSource: shownPositions,

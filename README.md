@@ -123,18 +123,20 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 
 ## Position Monitor module
 
-A custom React module that runs inside Tealstreet (Custom Module API v2.x). Displays all open positions in a live table.
+A custom React module that runs inside Tealstreet (Custom Module API v2.x). Displays all open positions in a live, sortable, filterable table.
 
 ![Position Monitor module](images/module.png)
 
-- **Position** — side, ticker, and the live funding rate with your daily funding cost/income (orange = paying, green = receiving)
+- **Position** — side, ticker (click to switch the chart to that symbol), live funding rate with daily cost/income, and position age with a red **stale** flag on old positions carrying no SL and no TP. A caret collapses the row to a one-line summary; **Compact all / Expand all** buttons sit on the filter bar
 - **Size / % Acct** — position size in the coin (e.g. `0.29 ETH`), notional in USD, and exposure as a percentage of balance
-- **PnL / ROE / R** — unrealised PnL, return on equity, and R-multiple vs your stop distance
-- **Stop Loss** — stop price, distance from mark, and dollar risk (or locked profit if SL > entry). If the SL size no longer matches the position size (e.g. a limit ladder filled and grew the position), a pulsing **⚡ Resize SL** button appears showing current coverage — one click cancels the old SL and re-places it at the same trigger price sized to the full position
-- **Close Orders** — TP total in coin and USD, and coverage as a % of position size. Coverage above 100% turns red with a **⚠ TPs exceed position** warning. At full coverage a **Runner?** button appears — it opens a popup with 0/5/10% presets and a custom % field, and "Update TPs" scales every TP order down proportionally (ladder shape and prices preserved, amounts floored to the lot step, sub-minimum orders cancelled) so the chosen runner fraction stays uncovered and rides after all TPs fill. Works with plain limit ladders and trigger-style TPs (Take Profit [Mark]) alike — the 0% preset doubles as a one-click fix for over-covered positions
-- **Realised / B/E** — realised PnL, funding actually paid/received on the open position, combined total, and breakeven price from historical position
+- **PnL / ROE / R** — unrealised PnL, return on equity, % of account, R-multiple vs your stop distance, planned **R:R** (TP ladder profit ÷ SL risk), and a warning when the average TP sits below breakeven
+- **Stop Loss** — stop price, distance, dollar risk (or locked profit), **liquidation price and distance** (orange/red as it closes in), an armed auto-BE indicator, and an SL → price → TP mini bar. If the SL size no longer matches the position size, a pulsing **⚡ Resize SL** button re-places it full-size at the same trigger with one click
+- **Close Orders** — TP total in coin and USD, order count, and coverage %. Over-coverage warns in red; at full coverage a **Runner?** button rescales the ladder to leave a chosen % running
+- **Realised / B/E** — realised PnL, funding paid/received on the position, combined total, and breakeven price
 
-Summary cards at the top show total balance, unrealised PnL, total exposure, total risk across all positions, margin utilisation, and aggregate funding per day.
+Every column header sorts on click. Filter chips (**No SL · No TP · TP < 30% · Risk-free**) combine to slice the book — Risk-free means realised profit already covers the loss if the SL fills. Everything carries hover tooltips.
+
+Summary cards: balance, unrealised PnL, total exposure, total risk (with an "all SLs hit" net outcome line), long/short **bias** with top-position concentration, **Today / Week** equity PnL, margin utilisation, and funding per day. Background alert toasts (thresholds configurable at the top of the file) fire when liquidation gets close, a position sits too long without an SL, or total risk crosses a limit.
 
 ---
 
