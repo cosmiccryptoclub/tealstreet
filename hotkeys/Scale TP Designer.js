@@ -110,7 +110,7 @@ async function placeLadder(pos, account, cfg) {
   });
   if (!ladder) { toast.error('TP size too small for even 1 order'); return; }
 
-  let placed = 0;
+  const planned = [];
   for (const row of ladder.rows) {
     const amount = utils.math.adjust(row.steps * amtStep, amtStep);
     if (amount <= 0) continue;
@@ -121,13 +121,61 @@ async function placeLadder(pos, account, cfg) {
       reduceOnly: true,
       timeInForce: constants.OrderTimeInForce.GoodTillCancel,
     });
-    placed += amount;
+    planned.push({ price, amount });
   }
 
-  toast.success(
-    'Scaled TPs: ' + ladder.n + ' orders ' + utils.formatNumber(cfg.lo) + ' → ' + utils.formatNumber(cfg.hi) +
-    ' · leaving ' + utils.formatNumber(Math.max(0, posNative - placed)) + ' open'
-  );
+  // verify what actually rested — some builds trim successive reduce-only
+  // amounts against already-pending orders (treating them as cumulative
+  // targets), which shrinks every order after the first. Amend any
+  // trimmed order back to its intended size, then report real coverage.
+  const intendedTotal = planned.reduce((s, p) => s + p.amount, 0);
+  const readActual = () => {
+    const open = exchange.getOrders({ symbol, account, status: 'open' }) || [];
+    return open.filter((o) =>
+      o.type !== OrderType.StopLoss && o.type !== OrderType.TrailingStopLoss && o.side === closeSide
+    );
+  };
+  const findAt = (list, price) => list.find((o) => Math.abs((o.price || 0) - price) <= (tick || 0) / 2 + 1e-12);
+
+  await utils.sleep(800);
+  let resting = readActual();
+  let repaired = false;
+  for (const p of planned) {
+    const o = findAt(resting, p.price);
+    if (!o) continue;
+    const actual = o.remaining ?? o.amount ?? 0;
+    if (actual < p.amount - amtStep / 2) {
+      try {
+        await orders.updateOrder(account, o, { amount: p.amount, price: o.price });
+        repaired = true;
+      } catch (e) {
+        api.log?.warn?.('TP amend failed @ ' + p.price + ': ' + (e?.message || e));
+      }
+    }
+  }
+  if (repaired) { await utils.sleep(800); resting = readActual(); }
+
+  let actualTotal = 0;
+  planned.forEach((p) => {
+    const o = findAt(resting, p.price);
+    if (o) actualTotal += o.remaining ?? o.amount ?? 0;
+  });
+  const actualPct   = posNative > 0 ? (actualTotal / posNative) * 100 : 0;
+  const intendedPct = posNative > 0 ? (intendedTotal / posNative) * 100 : 0;
+  const ok = actualTotal >= intendedTotal - amtStep * planned.length;
+
+  if (ok) {
+    toast.success(
+      'Scaled TPs: ' + planned.length + ' orders ' + utils.formatNumber(cfg.lo) + ' → ' + utils.formatNumber(cfg.hi) +
+      ' · resting ' + utils.formatNumber(actualTotal) + ' (' + actualPct.toFixed(1) + '% of position)'
+    );
+  } else {
+    toast.error(
+      'Scaled TPs UNDERSIZED: resting ' + utils.formatNumber(actualTotal) + ' (' + actualPct.toFixed(1) +
+      '%) vs intended ' + utils.formatNumber(intendedTotal) + ' (' + intendedPct.toFixed(1) +
+      '%) — check Open Orders'
+    );
+  }
 }
 
 function ScaleForm(props) {
