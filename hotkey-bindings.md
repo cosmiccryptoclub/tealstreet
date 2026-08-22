@@ -68,10 +68,11 @@ Row 4  │🔵 L Entry │🟣 L Add10%│🟠 L Limits│  [free]   │  [free]
 
 ### Generic (popup hotkeys)
 
-| Position     | Colour | Label            | Hotkey               | Script            |
-| ------------ | ------ | ---------------- | -------------------- | ----------------- |
-| Row 3, Col 4 | Orange | Set Cust TP Lmts | Ctrl+Alt+Shift+**B** | Scale TP Designer |
-| Row 3, Col 5 | Orange | Auto BE          | Ctrl+Alt+Shift+**H** | Auto Breakeven    |
+| Position     | Colour | Label            | Hotkey                 | Script            |
+| ------------ | ------ | ---------------- | ---------------------- | ----------------- |
+| Row 3, Col 4 | Orange | Set Cust TP Lmts | Ctrl+Alt+Shift+**B**   | Scale TP Designer |
+| Row 3, Col 5 | Orange | Auto BE          | Ctrl+Alt+Shift+**H**   | Auto Breakeven    |
+| *unassigned* | —      | Trail SL         | *(bind a spare key)*   | Trailing SL       |
 
 ---
 

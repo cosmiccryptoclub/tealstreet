@@ -16,6 +16,17 @@ const ALERT_COOLDOWN_MIN   = 10;  // minimum minutes between repeats of the same
 const STALE_POS_MIN        = 60;  // age with no SL and no TP → stale flag
 // ─────────────────────────────────────────────────────────────
 
+// NOTE ON MISSING DATA (probed 22/08/2026, API 2.1.0)
+// The position object this build hands us carries no `info` (it is absent,
+// not empty) and getHistoricalPosition returns null, so two things are
+// simply not obtainable and are no longer displayed:
+//   • accrued funding per position — no field exists anywhere
+//   • the real entry time — the only timestamp is `lastUpdate`, which is
+//     "a moment ago" on every refresh; orders only carry lastUpdate too
+// Projected funding still works (it comes from ticker.fundingRate), and
+// position age is tracked by this module from when it first sees a
+// position — accurate for anything opened while the module is running.
+
 // cancel all SLs on this position's side and re-place one at the same
 // trigger price sized to the full current position
 const resizeSL = async (r, sl) => {
@@ -121,6 +132,7 @@ const applyRunner = async (r, runnerPct) => {
 
 const Component = () => {
   const [activeAccount] = hooks.useActiveAccount();
+  const [activeSymbol]  = hooks.useActiveSymbol();
 
   // runner popup state
   const [runnerFor, setRunnerFor]   = useState(null);   // position row the popup targets
@@ -129,6 +141,15 @@ const Component = () => {
 
   // table filters (toggle chips — active ones AND together)
   const [filters, setFilters] = useState({});
+
+  // sorting is controlled so the buttons and the column headers stay in sync
+  const [sort, setSort] = useState({ key: null, dir: 'desc' });
+  const sortOrderFor = (key) =>
+    sort.key === key ? (sort.dir === 'asc' ? 'ascend' : 'descend') : null;
+  const toggleSort = (key) => setSort((s) =>
+    s.key === key
+      ? (s.dir === 'desc' ? { key, dir: 'asc' } : { key: null, dir: 'desc' })
+      : { key, dir: 'desc' });
 
   // compact mode — per-row overrides on top of a global default
   const [defaultCompact, setDefaultCompact] = useState(false);
@@ -145,6 +166,9 @@ const Component = () => {
   const MASK        = '****';
   const fmtUsd = (v) => privacy(utils.formatCurrency(v));
   const fmtAmt = (v) => privacy(utils.formatNumber(v));
+  // account-relative percentages are masked too: combined with a position size
+  // visible elsewhere they would give away the account balance
+  const fmtAcctPct = (v, dp) => privacy(v.toFixed(dp == null ? 1 : dp) + '%');
 
   const openOrders = hooks.useOrders({ account: activeAccount, status: 'open' });
 
@@ -196,20 +220,22 @@ const Component = () => {
     return map;
   }, [openOrders]);
 
-  // armed auto-BE state written by the Auto Breakeven hotkey (shared storage
-  // atom, key auto-be-armed-v1) — read fresh each render so it stays live
-  const autoBeArmed = (() => {
+  // armed state written by the automation hotkeys (shared storage atoms) —
+  // read fresh each render so the indicators stay live
+  const readArmed = (needle) => {
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.indexOf('auto-be-armed-v1') !== -1) {
+        if (k && k.indexOf(needle) !== -1) {
           const v = JSON.parse(localStorage.getItem(k));
           return v && typeof v === 'object' ? v : {};
         }
       }
     } catch (e) { /* storage unavailable — no indicator */ }
     return {};
-  })();
+  };
+  const autoBeArmed = readArmed('auto-be-armed-v1');   // Auto Breakeven hotkey
+  const trailArmed  = readArmed('trail-sl-armed-v1');  // Trailing SL hotkey
 
   const accountBal    = balance?.total || 0;
   const marginUsed    = balance?.used  || 0;
@@ -231,24 +257,10 @@ const Component = () => {
     return { rate, apr, dailyUsd };
   };
 
-  const accruedFunding = (p) => {
-    const src = p.info || {};
-    // field present but empty (e.g. Bitget totalFee before the first funding event) = nothing charged yet = 0
-    for (const k of ['totalFee', 'fundingFee', 'cumFundingFee', 'totalFunding', 'funding']) {
-      if (k in src) {
-        const raw = src[k];
-        if (raw == null || raw === '') return 0;
-        const n = typeof raw === 'number' ? raw : parseFloat(raw);
-        return Number.isFinite(n) ? n : 0;
-      }
-    }
-    return null;
-  };
-
   // per-position helpers shared by sorters, filters and renders
   const covOf   = (p) => { const co = closeOrdersMap[`${p.symbol}-${p.side}`]; return p.contracts > 0 && co ? (co.amount / p.contracts) * 100 : 0; };
   const riskOf  = (p) => { const r = slRiskUsd(p, slMap[`${p.symbol}-${p.side}`]); return r == null ? Number.MAX_VALUE : r; };
-  const totalOf = (p) => (p.realizedPnl || 0) + (p.unrealizedPnl || 0) + (accruedFunding(p) || 0);
+  const totalOf = (p) => (p.realizedPnl || 0) + (p.unrealizedPnl || 0);
 
   // PnL banked if every TP fills (vs entry) — derivable from the aggregates
   const tpPnlOf = (p) => {
@@ -268,15 +280,73 @@ const Component = () => {
     return { price: lp, distPct, danger: distPct < ALERT_LIQ_DANGER_PCT, warn: distPct < ALERT_LIQ_WARN_PCT };
   };
 
-  const posOpenTime = (p) => {
-    const src = p.info || {};
-    for (const k of ['cTime', 'createdTime', 'createTime', 'ctime', 'openTime']) {
-      if (k in src) {
-        const n = parseInt(src[k], 10);
-        if (Number.isFinite(n) && n > 1e12 && n < 1e13) return n;
-      }
+  // normalise anything that might be a timestamp (ms, µs, seconds or ISO)
+  // into epoch ms, rejecting values that aren't a plausible open time
+  const toMs = (v) => {
+    if (v == null || v === '') return null;
+    let n = typeof v === 'number' ? v : parseFloat(v);
+    if (!Number.isFinite(n)) {
+      const d = Date.parse(v);
+      n = Number.isFinite(d) ? d : NaN;
     }
-    return null;
+    if (!Number.isFinite(n)) return null;
+    if (n > 1e15) n = Math.floor(n / 1000);      // microseconds
+    else if (n > 1e9 && n < 1e10) n *= 1000;     // seconds
+    return n > 1.5e12 && n < Date.now() + 864e5 ? n : null;
+  };
+
+  // exchanges disagree on where the open time lives (and this build often
+  // ships an empty `info`), so probe known fields then scan for any
+  // time-ish key — earliest plausible value wins, since create < update
+  const posOpenTime = (p) => {
+    for (const v of [p.openTime, p.createdAt, p.timestamp, p.datetime, p.cTime, p.ctime]) {
+      const t = toMs(v);
+      if (t) return t;
+    }
+    const src = p.info || {};
+    for (const k of ['cTime', 'ctime', 'createTime', 'createdTime', 'openTime', 'positionTime']) {
+      if (k in src) { const t = toMs(src[k]); if (t) return t; }
+    }
+    let best = null;
+    Object.keys(src).forEach((k) => {
+      if (!/time|date|ts$/i.test(k)) return;
+      const t = toMs(src[k]);
+      if (t && (best == null || t < best)) best = t;
+    });
+    return best;
+  };
+
+  // fallback when the exchange reports nothing: remember when this module
+  // first saw each position. Approximate (and only from first sighting),
+  // so it is labelled "seen" rather than "opened".
+  const firstSeen = useRef(null);
+  if (firstSeen.current == null) {
+    try { firstSeen.current = JSON.parse(localStorage.getItem('pm-first-seen-v1') || '{}') || {}; }
+    catch (e) { firstSeen.current = {}; }
+  }
+  useEffect(() => {
+    const seen = firstSeen.current;
+    const live = {};
+    let changed = false;
+    positions.forEach((p) => {
+      const k = `${p.account}|${p.symbol}|${p.side}`;
+      live[k] = true;
+      if (!seen[k]) { seen[k] = Date.now(); changed = true; }
+    });
+    // only prune this account's entries — other accounts aren't in view
+    Object.keys(seen).forEach((k) => {
+      if (!live[k] && k.indexOf(activeAccount + '|') === 0) { delete seen[k]; changed = true; }
+    });
+    if (changed) {
+      try { localStorage.setItem('pm-first-seen-v1', JSON.stringify(seen)); } catch (e) { /* ignore */ }
+    }
+  });
+
+  const openInfo = (p) => {
+    const t = posOpenTime(p);
+    if (t) return { ms: t, exact: true };
+    const s = firstSeen.current[`${p.account}|${p.symbol}|${p.side}`];
+    return s ? { ms: s, exact: false } : null;
   };
   const fmtAge = (ms) => {
     const m = Math.floor(ms / 60000);
@@ -285,6 +355,13 @@ const Component = () => {
     if (hh < 24) return hh + 'h ' + (m % 60) + 'm';
     return Math.floor(hh / 24) + 'd ' + (hh % 24) + 'h';
   };
+  const fmtOpened = (ms) => {
+    const d = new Date(ms);
+    return d.toLocaleDateString(undefined, { day: '2-digit', month: 'short' }) + ' ' +
+           d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  };
+  // unknown open times sort last whichever direction
+  const openedOf = (p) => { const o = openInfo(p); return o ? o.ms : Number.MAX_VALUE; };
 
   // small SL → price → TP bar (expanded rows): red end = stop, green end = avg TP
   const rangeBar = (p) => {
@@ -309,20 +386,41 @@ const Component = () => {
     );
   };
 
+  // worst case (SL fills) still leaves the trade net-positive:
+  // realised profit already covers the loss between entry and SL
+  const isRiskFree = (p) => {
+    const risk = slRiskUsd(p, slMap[`${p.symbol}-${p.side}`]);
+    if (risk == null) return false;
+    return (p.realizedPnl || 0) >= risk;
+  };
+
   const filterDefs = [
-    { key: 'noSL',     label: 'No SL',   tip: 'Positions without any stop loss',
+    { key: 'noSL',      label: 'No SL',       tip: 'Positions without any stop loss',
       test: (p) => !slMap[`${p.symbol}-${p.side}`] },
-    { key: 'noTP',     label: 'No TP',   tip: 'Positions without any take-profit orders',
+    { key: 'noTP',      label: 'No TP',       tip: 'Positions without any take-profit orders',
       test: (p) => { const co = closeOrdersMap[`${p.symbol}-${p.side}`]; return !co || co.amount <= 0; } },
-    { key: 'lowTP',    label: 'TP < 30%', tip: 'TP coverage below 30% of the position size',
+    { key: 'lowTP',     label: 'TP < 30%',    tip: 'TP coverage below 30% of the position size',
       test: (p) => covOf(p) < 30 },
-    { key: 'riskFree', label: 'Risk-free', tip: 'Realised PnL + funding already covers the loss if the SL fills — the trade can no longer end net-negative',
-      // worst case (SL fills) still leaves the trade net-positive:
-      // realised + funding covers the loss between entry and SL
+    { key: 'riskFree',  label: 'Risk-free',   tip: 'Realised PnL already covers the loss if the SL fills — the trade can no longer end net-negative',
+      test: isRiskFree },
+    { key: 'notFree',   label: 'Not risk-free', tip: 'Still exposed to a net loss — includes every position without a stop loss',
+      test: (p) => !isRiskFree(p) },
+    { key: 'inProfit',  label: 'In profit',   tip: 'Unrealised PnL above zero',
+      test: (p) => (p.unrealizedPnl || 0) > 0 },
+    { key: 'inLoss',    label: 'In loss',     tip: 'Unrealised PnL below zero',
+      test: (p) => (p.unrealizedPnl || 0) < 0 },
+    { key: 'longs',     label: 'Longs',       tip: 'Long positions only',
+      test: (p) => p.side === PositionSide.Long },
+    { key: 'shorts',    label: 'Shorts',      tip: 'Short positions only',
+      test: (p) => p.side === PositionSide.Short },
+    { key: 'liqRisk',   label: 'Liq risk',    tip: 'Liquidation price within ' + ALERT_LIQ_WARN_PCT + '% of the current price',
+      test: (p) => { const li = liqInfo(p); return !!(li && li.warn); } },
+    { key: 'stale',     label: 'Stale',       tip: 'Open longer than ' + STALE_POS_MIN + ' minutes with neither a stop loss nor any take-profit orders',
       test: (p) => {
-        const risk = slRiskUsd(p, slMap[`${p.symbol}-${p.side}`]);
-        if (risk == null) return false;
-        return (p.realizedPnl || 0) + (accruedFunding(p) || 0) >= risk;
+        const o = openInfo(p);
+        if (o == null || Date.now() - o.ms <= STALE_POS_MIN * 60000) return false;
+        const co = closeOrdersMap[`${p.symbol}-${p.side}`];
+        return !slMap[`${p.symbol}-${p.side}`] && (!co || co.amount <= 0);
       } },
   ];
   const activeFilters  = filterDefs.filter((f) => filters[f.key]);
@@ -332,7 +430,7 @@ const Component = () => {
 
   const stats = useMemo(() => {
     let totalPnl = 0, totalNotional = 0, totalRisk = 0, lockedProfit = 0;
-    let noSlCount = 0, noTpCount = 0, fundingDaily = 0, fundingAccrued = 0, fundingAccruedKnown = false;
+    let noSlCount = 0, noTpCount = 0, fundingDaily = 0;
     let bestTotal = 0, longNot = 0, shortNot = 0, topNot = 0, topSym = '';
     positions.forEach((p) => {
       totalPnl      += p.unrealizedPnl || 0;
@@ -347,13 +445,11 @@ const Component = () => {
       if (tpPnl == null) noTpCount += 1; else bestTotal += tpPnl;
       const f = fundingInfo(p);
       if (f) fundingDaily += f.dailyUsd;
-      const acc = accruedFunding(p);
-      if (acc != null) { fundingAccrued += acc; fundingAccruedKnown = true; }
     });
     const worstNet = lockedProfit - totalRisk;   // book outcome if every SL fills (vs entry)
     return {
       totalPnl, totalNotional, totalRisk, lockedProfit, worstNet, bestTotal,
-      noSlCount, noTpCount, fundingDaily, fundingAccrued, fundingAccruedKnown,
+      noSlCount, noTpCount, fundingDaily,
       longNot, shortNot, topNot, topSym,
       longPct:          totalNotional > 0 ? (longNot / totalNotional) * 100 : 0,
       topPct:           totalNotional > 0 ? (topNot / totalNotional) * 100 : 0,
@@ -413,9 +509,9 @@ const Component = () => {
       const li = liqInfo(p);
       if (li && li.danger) fire('liq-' + key, '⚠ ' + p.symbol + ' liquidation only ' + li.distPct.toFixed(1) + '% away');
       if (!slMap[`${p.symbol}-${p.side}`]) {
-        const t = posOpenTime(p);
-        if (t && now - t > ALERT_NO_SL_MIN * 60000) {
-          fire('nosl-' + key, '⚠ ' + p.symbol + ' has no stop loss (' + fmtAge(now - t) + ' old)');
+        const o = openInfo(p);
+        if (o && now - o.ms > ALERT_NO_SL_MIN * 60000) {
+          fire('nosl-' + key, '⚠ ' + p.symbol + ' has no stop loss (' + fmtAge(now - o.ms) + ' old)');
         }
       }
     });
@@ -426,9 +522,10 @@ const Component = () => {
 
   const columns = [
     {
-      title: h('span', { title: 'Side, ticker (click to switch chart), funding rate and daily cost, position age. Caret compacts the row.' }, 'Position'),
+      title: h('span', { title: 'Side, ticker (click to switch chart), funding rate and daily cost, and position age. This API build exposes no entry time, so "seen" = when this module first saw the position; it is accurate for anything opened while the module runs. Sorts by that time. Caret compacts the row. The row matching the charted symbol is highlighted.' }, 'Position ▸ seen'),
       key: 'position',
-      sorter: (a, b) => (a.symbol || '').localeCompare(b.symbol || ''),
+      sorter: (a, b) => openedOf(a) - openedOf(b),
+      sortOrder: sortOrderFor('position'),
       render: (_, r) => {
         const caret = h('span', {
           style: { cursor: 'pointer', opacity: 0.6, fontSize: 10, marginRight: 5, userSelect: 'none' },
@@ -452,8 +549,8 @@ const Component = () => {
         const paying = f && f.dailyUsd > 0;
         const dailyTiny = f && Math.abs(f.dailyUsd) < 0.005;
         const fundColor = paying ? '#fa8c16' : '#3f8600';
-        const t = posOpenTime(r);
-        const age = t ? Date.now() - t : null;
+        const op  = openInfo(r);
+        const age = op ? Date.now() - op.ms : null;
         const co = closeOrdersMap[`${r.symbol}-${r.side}`];
         const stale = age != null && age > STALE_POS_MIN * 60000 &&
           !slMap[`${r.symbol}-${r.side}`] && (!co || co.amount <= 0);
@@ -466,11 +563,17 @@ const Component = () => {
               ? privacy('<$0.01') + '/day'
               : (paying ? '-' : '+') + fmtUsd(Math.abs(f.dailyUsd)) + '/day'
           ),
-          age != null && h('div', {
+          op && h('div', {
             style: { fontSize: 10, opacity: 0.55 },
-            title: 'Time since the position was opened. Stale = older than ' + STALE_POS_MIN + 'min with no SL and no TP.',
+            title: (op.exact
+              ? 'Opened ' + new Date(op.ms).toLocaleString()
+              : 'This API build exposes no entry time for positions, so the module records when it first sees each one — ' +
+                new Date(op.ms).toLocaleString() + '. Accurate for positions opened while the module is running; ' +
+                'anything already open when you loaded it is timed from that moment') +
+              '. Stale = older than ' + STALE_POS_MIN + 'min with no SL and no TP.',
           },
-            '⏱ ' + fmtAge(age),
+            (op.exact ? '' : 'seen ') + fmtOpened(op.ms),
+            h('span', { style: { opacity: 0.8 } }, ' · ' + fmtAge(age)),
             stale && h('span', { style: { color: '#ff4d4f', fontWeight: 600 } }, ' · stale')
           )
         );
@@ -480,17 +583,18 @@ const Component = () => {
       title: h('span', { title: 'Position size in coin, notional in USD, and exposure as % of account equity.' }, 'Size / % Acct'),
       key: 'size',
       sorter: (a, b) => (a.notional || 0) - (b.notional || 0),
+      sortOrder: sortOrderFor('size'),
       render: (_, r) => {
         const pct  = accountBal > 0 ? (r.notional / accountBal) * 100 : 0;
         if (isCompact(r)) return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap' } },
           fmtUsd(r.notional),
-          h('span', { style: { fontSize: 11, color: '#faad14' } }, ' · ' + pct.toFixed(1) + '%')
+          h('span', { style: { fontSize: 11, color: '#faad14' } }, ' · ' + fmtAcctPct(pct))
         );
         const base = utils.getMarket(r.symbol, r.account)?.base || '';
         return h('div', null,
           h('div', null, fmtAmt(r.contracts) + (base ? ' ' + base : '')),
           h('div', { style: { fontSize: 11, opacity: 0.7 } }, fmtUsd(r.notional)),
-          h('div', { style: { fontSize: 11, color: '#faad14' } }, pct.toFixed(1) + '% of acct')
+          h('div', { style: { fontSize: 11, color: '#faad14' } }, fmtAcctPct(pct) + ' of acct')
         );
       },
     },
@@ -498,6 +602,7 @@ const Component = () => {
       title: h('span', { title: 'Unrealised PnL · return on initial margin · % of account · R = current PnL vs SL risk · R:R = planned TP profit vs SL risk.' }, 'PnL / ROE / R'),
       key: 'pnl',
       sorter: (a, b) => (a.unrealizedPnl || 0) - (b.unrealizedPnl || 0),
+      sortOrder: sortOrderFor('pnl'),
       render: (_, r) => {
         const initialMargin  = (r.contracts * r.entryPrice) / (r.leverage || 1);
         const roe            = initialMargin > 0 ? (r.unrealizedPnl / initialMargin) * 100 : 0;
@@ -536,7 +641,7 @@ const Component = () => {
         return h(ColoredNumber, { value: r.unrealizedPnl },
           h('div', null, fmtUsd(r.unrealizedPnl)),
           h('div', { style: { fontSize: 11, opacity: 0.8 } }, roe.toFixed(2) + '% ROE'),
-          h('div', { style: { fontSize: 11, opacity: 0.8 } }, pnlAcctPct.toFixed(2) + '% of acct'),
+          h('div', { style: { fontSize: 11, opacity: 0.8 } }, fmtAcctPct(pnlAcctPct, 2) + ' of acct'),
           rLabel && h('div', {
             style: { fontSize: 11, fontWeight: 600, color: rMultiple >= 1 ? '#3f8600' : rMultiple >= 0 ? '#faad14' : '#cf1322' }
           }, rLabel),
@@ -553,6 +658,7 @@ const Component = () => {
       title: h('span', { title: 'Stop price, distance from mark, dollar risk (or locked profit), liquidation distance, and the SL → price → TP bar. Sorts by dollar risk; no-SL rows sort last.' }, 'Stop Loss'),
       key: 'sl',
       sorter: (a, b) => riskOf(a) - riskOf(b),
+      sortOrder: sortOrderFor('sl'),
       render: (_, r) => {
         const sl     = slMap[`${r.symbol}-${r.side}`];
         const market = utils.getMarket(r.symbol, r.account);
@@ -565,6 +671,20 @@ const Component = () => {
             (r.entryPrice || 0) * (r.side === PositionSide.Long ? 1 + beArm.triggerPct / 100 : 1 - beArm.triggerPct / 100),
             tick
           )) + ' (' + beArm.triggerPct + '%)'
+        ) : null;
+
+        // armed trailing-stop indicator (state shared with the Trailing SL hotkey)
+        const tr = trailArmed[`${r.account}|${r.symbol}|${r.side}`];
+        const trailLine = tr ? h('div', {
+          style: { fontSize: 10, color: tr.activated ? '#3f8600' : '#faad14' },
+          title: tr.activated
+            ? 'Trailing active — stop follows ' + tr.trailPct + '% behind price, re-checked every ' + tr.checkSecs + 's, covering ' + tr.coverPct + '% of the position'
+            : 'Trailing armed — starts once price is ' + tr.activationPct + '% above ' +
+              (tr.basis === 'armed' ? 'the armed price (' + utils.formatNumber(tr.basePrice) + ')' : 'entry') +
+              ', then follows ' + tr.trailPct + '% behind',
+        }, tr.activated
+          ? '📈 trailing ' + tr.trailPct + '% (' + tr.coverPct + '%)'
+          : '📈 trail armed @ +' + tr.activationPct + '% ' + (tr.basis === 'armed' ? 'from arm' : 'from entry')
         ) : null;
 
         const li = liqInfo(r);
@@ -585,8 +705,9 @@ const Component = () => {
           return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap' } },
             h('span', { style: { color: '#ff4d4f' } }, utils.formatNumber(sl.price)),
             h('span', { style: { fontSize: 11, color: risk > 0 ? '#fa8c16' : '#3f8600' } },
-              risk > 0 ? ' · -' + riskPct.toFixed(1) + '%' : ' · locked'),
+              risk > 0 ? ' · -' + fmtAcctPct(riskPct) : ' · locked'),
             beArm && h('span', { style: { fontSize: 11, color: '#faad14' } }, ' ⏳'),
+            tr && h('span', { style: { fontSize: 11, color: tr.activated ? '#3f8600' : '#faad14' } }, ' 📈'),
             li && li.danger && h('span', { style: { color: '#ff4d4f', fontWeight: 600 } }, ' · liq!')
           );
         }
@@ -594,6 +715,7 @@ const Component = () => {
         if (!sl) return h('div', null,
           h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, '⚠ No SL'),
           beArmLine,
+          trailLine,
           liqLine
         );
 
@@ -612,9 +734,10 @@ const Component = () => {
           h('div', { style: { color: '#ff4d4f' } }, utils.formatNumber(sl.price)),
           h('div', { style: { fontSize: 11, opacity: 0.7 } }, distPct.toFixed(2) + '% from price'),
           risk > 0
-            ? h('div', { style: { fontSize: 11, color: '#fa8c16' } }, '-' + fmtUsd(risk) + ' (' + riskPct.toFixed(2) + '% acct)')
-            : h('div', { style: { fontSize: 11, color: '#3f8600' } }, 'locks +' + fmtUsd(-risk) + ' (' + riskPct.toFixed(2) + '% acct)'),
+            ? h('div', { style: { fontSize: 11, color: '#fa8c16' } }, '-' + fmtUsd(risk) + ' (' + fmtAcctPct(riskPct, 2) + ' acct)')
+            : h('div', { style: { fontSize: 11, color: '#3f8600' } }, 'locks +' + fmtUsd(-risk) + ' (' + fmtAcctPct(riskPct, 2) + ' acct)'),
           beArmLine,
+          trailLine,
           liqLine,
           rangeBar(r),
           mismatch && h(Button, {
@@ -630,6 +753,7 @@ const Component = () => {
       title: h('span', { title: 'Take-profit orders resting: total in coin and USD, order count, and coverage as % of position size.' }, 'Close Orders'),
       key: 'closeOrders',
       sorter: (a, b) => covOf(a) - covOf(b),
+      sortOrder: sortOrderFor('closeOrders'),
       render: (_, r) => {
         const co = closeOrdersMap[`${r.symbol}-${r.side}`];
         if (isCompact(r)) {
@@ -661,9 +785,10 @@ const Component = () => {
       },
     },
     {
-      title: h('span', { title: 'Realised PnL, funding paid/received on this position, combined total (realised + funding + unrealised), and the historical breakeven price.' }, 'Realised / B/E'),
+      title: h('span', { title: 'Realised PnL on this position, combined total (realised + unrealised), and the historical breakeven price where available. Per-position accrued funding is not exposed by this API build.' }, 'Realised / B/E'),
       key: 'realised',
       sorter: (a, b) => totalOf(a) - totalOf(b),
+      sortOrder: sortOrderFor('realised'),
       render: (_, r) => {
         if (isCompact(r)) {
           const tot = totalOf(r);
@@ -671,21 +796,16 @@ const Component = () => {
             'Σ ' + fmtUsd(tot));
         }
         const realised  = r.realizedPnl || 0;
-        const funding   = accruedFunding(r);
-        const totalPnl  = realised + (r.unrealizedPnl || 0) + (funding || 0);
-        const histPos   = utils.getHistoricalPosition(r.account, r.symbol, r.side);
-        const breakeven = histPos ? utils.getBreakevenPrice(histPos) : null;
+        const totalPnl  = realised + (r.unrealizedPnl || 0);
+        let breakeven = null;
+        try {
+          const histPos = utils.getHistoricalPosition(r.account, r.symbol, r.side);
+          breakeven = histPos ? utils.getBreakevenPrice(histPos) : null;
+        } catch (e) { /* historical data unavailable on this build */ }
         return h('div', null,
           h('div', { style: { fontSize: 11, opacity: 0.7 } },
             'Realised: ',
             h('span', { style: { color: realised >= 0 ? '#3f8600' : '#cf1322' } }, fmtUsd(realised))
-          ),
-          h('div', { style: { fontSize: 11, opacity: 0.7 } },
-            'Funding: ',
-            funding != null
-              ? h('span', { style: { color: funding >= 0 ? '#3f8600' : '#cf1322' } },
-                  (funding < 0 ? '-' : '+') + fmtUsd(Math.abs(funding)))
-              : h('span', { style: { opacity: 0.6 } }, '—')
           ),
           h(ColoredNumber, { value: totalPnl }, h('div', null, 'Total: ' + fmtUsd(totalPnl))),
           breakeven != null && breakeven > 0 && h('div', { style: { fontSize: 11, color: '#faad14' } }, 'B/E ' + utils.formatNumber(breakeven))
@@ -797,16 +917,13 @@ const Component = () => {
       ),
       h(Card, { size: 'small' },
         h(Statistic, {
-          title: h('span', { title: 'Projected funding paid (−) or received (+) per day at current rates across all positions. Σ = funding actually accrued on the open positions so far.' }, 'Funding / Day'),
+          title: h('span', { title: 'Projected funding paid (−) or received (+) per day at current rates across all positions. Funding already accrued is not exposed by this API build.' }, 'Funding / Day'),
           value: privacyMode ? MASK : (fundingPaying ? '-' : '+') + utils.formatCurrency(Math.abs(stats.fundingDaily)),
           valueStyle: { color: fundingPaying ? '#fa8c16' : '#3f8600' },
         }),
         h('div', { style: { fontSize: 11, marginTop: 2, color: fundingPaying ? '#fa8c16' : '#3f8600' } },
           (fundingPaying ? '-' : '+') + Math.abs(stats.fundingDailyPct).toFixed(3) + '% of acct/day'
-        ),
-        stats.fundingAccruedKnown && h('div', {
-          style: { fontSize: 11, marginTop: 2, color: stats.fundingAccrued < 0 ? '#fa8c16' : '#3f8600' }
-        }, 'Σ ' + (stats.fundingAccrued < 0 ? '-' : '+') + fmtUsd(Math.abs(stats.fundingAccrued)) + ' paid on open positions')
+        )
       )
     ),
     h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' } },
@@ -837,6 +954,29 @@ const Component = () => {
         }, 'Expand all')
       )
     ),
+    h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' } },
+      h('span', { style: { fontSize: 11, opacity: 0.6 } }, 'Sort:'),
+      [
+        ['position',    'Opened',  'Entry time — newest first, click again for oldest first'],
+        ['size',        'Size',    'Position notional'],
+        ['pnl',         'PnL',     'Unrealised PnL — most in profit first, click again for most in loss'],
+        ['sl',          'Risk',    'Dollar risk at the stop loss; positions without an SL sort last'],
+        ['closeOrders', 'TP %',    'Take-profit coverage as a share of the position'],
+        ['realised',    'Total',   'Realised + funding + unrealised combined'],
+      ].map(([key, label, tip]) => h(Button, {
+        key: 'sort' + key,
+        size: 'small',
+        type: sort.key === key ? 'primary' : 'default',
+        style: { fontSize: 11 },
+        title: tip + '. Click a third time to clear.',
+        onClick: () => toggleSort(key),
+      }, label + (sort.key === key ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : ''))),
+      sort.key && h(Button, {
+        size: 'small', style: { fontSize: 11 },
+        title: 'Return to the exchange default order',
+        onClick: () => setSort({ key: null, dir: 'desc' }),
+      }, 'Clear sort')
+    ),
     h(Table, {
       dataSource: shownPositions,
       columns: columns,
@@ -845,6 +985,19 @@ const Component = () => {
       size: 'small',
       scroll: { x: 'max-content' },
       locale: { emptyText: activeFilters.length ? 'No positions match the filters' : 'No open positions' },
+      // header clicks feed the same sort state as the buttons above
+      onChange: (pg, flt, sorter) => {
+        const s = Array.isArray(sorter) ? sorter[0] : sorter;
+        if (!s || !s.order) setSort({ key: null, dir: 'desc' });
+        else setSort({ key: s.columnKey, dir: s.order === 'ascend' ? 'asc' : 'desc' });
+      },
+      // highlight whichever position matches the charted symbol
+      onRow: (r) => (r.symbol === activeSymbol ? {
+        style: {
+          background: 'rgba(11,167,218,0.10)',
+          boxShadow: 'inset 3px 0 0 0 #0ba7da',
+        },
+      } : {}),
     }),
     runnerFor && (() => {
       const r          = runnerFor;

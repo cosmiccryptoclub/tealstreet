@@ -19,6 +19,7 @@ Custom hotkey scripts and a Position Monitor module for the [Tealstreet](https:/
 | `hotkeys/short/` | Short-side entry and management scripts (mirrored) |
 | `hotkeys/Scale TP Designer.js` | Popup hotkey — design a scaled TP ladder with live stats |
 | `hotkeys/Auto Breakeven.js` | Popup hotkey — arm an automatic SL-to-entry move at a chosen % |
+| `hotkeys/Trailing SL.js` | Popup hotkey — arm a trailing stop that ratchets behind price |
 | `modules/Position Monitor.js` | Custom module — live position table with funding, risk, close-order coverage |
 | `scripts/` | Utility scripts to focus/launch Tealstreet from Stream Deck |
 | `hotkey-bindings.md` | Full Stream Deck XL key layout and assignments |
@@ -118,6 +119,7 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 |-----|-------|--------|--------------|
 | `B` | Scale TP | `Scale TP Designer.js` | **Scaled TP ladder designer.** Opens a popup form: top price, bottom price, order count, and % of the position to leave open as a runner (prices prefilled from the current mark). A stats box recalculates live as you type — per-order size, total TP in coin and USD, coverage %, average exit with % from entry, estimated PnL if all orders fill (USD and % of account), amount left open, and a warning if the range would fill instantly. "Place TPs" drops evenly spaced reduce-only limits, lot-step floored. A LONG/SHORT toggle appears in hedged mode. Replaces the manual scaled-sell workflow. |
 | `H` | Auto BE | `Auto Breakeven.js` | **Arm an automatic SL-to-entry move.** Popup with 3% / 5% / 10% presets plus a custom trigger (a *price* move in your favour, not ROE) and live stats: entry, current price and move, the exact trigger price. Once armed, the hotkey watches price in the background and when the trigger crosses it cancels that side's stop losses and places a full-size stop at tick-rounded entry. One-shot per arm, disarms if the position closes, persists across restarts, and pressing again shows the armed state with a Disarm button. Client-side — only watches while Tealstreet is open; your hard SL remains the offline safety net. |
+| *(spare key)* | Trail SL | `Trailing SL.js` | **Arm a trailing stop.** Choose when trailing starts — at +X% from entry, at +X% from the price when you arm (so you can trail an underwater position on a bounce), or immediately — then set how far behind price the stop rides, how often it re-checks, and what % of the position it covers (the rest runs free). Once trailing, every check pulls the stop up to price − trail% and it never moves back, ratcheting profit as price runs and holding still on pullbacks. The resting stop itself is the high-water record, so restarts and manual stop moves are respected. Live preview shows the activation price, where the first stop lands and whether that locks profit or still risks a loss. Client-side, same caveat as Auto BE. |
 
 ---
 
@@ -127,16 +129,18 @@ A custom React module that runs inside Tealstreet (Custom Module API v2.x). Disp
 
 ![Position Monitor module](images/module.png)
 
-- **Position** — side, ticker (click to switch the chart to that symbol), live funding rate with daily cost/income, and position age with a red **stale** flag on old positions carrying no SL and no TP. A caret collapses the row to a one-line summary; **Compact all / Expand all** buttons sit on the filter bar
+- **Position** — side, ticker (click to switch the chart to that symbol), live funding rate with daily cost/income, and how long the position has been open with a red **stale** flag on old positions carrying no SL and no TP. A caret collapses the row to a one-line summary; **Compact all / Expand all** sit on the filter bar
 - **Size / % Acct** — position size in the coin (e.g. `0.29 ETH`), notional in USD, and exposure as a percentage of balance
-- **PnL / ROE / R** — unrealised PnL, return on equity, % of account, R-multiple vs your stop distance, planned **R:R** (TP ladder profit ÷ SL risk), and a warning when the average TP sits below breakeven
-- **Stop Loss** — stop price, distance, dollar risk (or locked profit), **liquidation price and distance** (orange/red as it closes in), an armed auto-BE indicator, and an SL → price → TP mini bar. If the SL size no longer matches the position size, a pulsing **⚡ Resize SL** button re-places it full-size at the same trigger with one click
+- **PnL / ROE / R** — unrealised PnL, return on margin, % of account, R-multiple vs your stop distance, planned **R:R** (TP ladder profit ÷ SL risk), and a warning when the average TP sits below breakeven
+- **Stop Loss** — stop price, distance, dollar risk (or locked profit), **liquidation price and distance** (orange/red as it closes in), armed auto-BE and trailing-stop indicators, and an SL → price → TP mini bar. If the SL size no longer matches the position size, a pulsing **⚡ Resize SL** button re-places it full-size at the same trigger with one click
 - **Close Orders** — TP total in coin and USD, order count, and coverage %. Over-coverage warns in red; at full coverage a **Runner?** button rescales the ladder to leave a chosen % running
-- **Realised / B/E** — realised PnL, funding paid/received on the position, combined total, and breakeven price
+- **Realised / B/E** — realised PnL, combined total, and breakeven price where available
 
-Every column header sorts on click. Filter chips (**No SL · No TP · TP < 30% · Risk-free**) combine to slice the book — Risk-free means realised profit already covers the loss if the SL fills. Everything carries hover tooltips.
+Sorting is available both from the column headers and from an explicit **Sort** row (Opened · Size · PnL · Risk · TP % · Total) that shows the active key and direction. Eleven filter chips (**No SL · No TP · TP < 30% · Risk-free · Not risk-free · In profit · In loss · Longs · Shorts · Liq risk · Stale**) combine to slice the book. The row matching the charted symbol is highlighted. Everything carries hover tooltips, and privacy mode masks account-relative percentages as well as dollar values.
 
-Summary cards: balance, unrealised PnL, total exposure, total risk (with an "all SLs hit" net outcome line), long/short **bias** with top-position concentration, **Today / Week** equity PnL, margin utilisation, and funding per day. Background alert toasts (thresholds configurable at the top of the file) fire when liquidation gets close, a position sits too long without an SL, or total risk crosses a limit.
+Summary cards: balance, unrealised PnL, total exposure, total risk (with an "all SLs hit" net outcome line), long/short **bias** with top-position concentration, **Today / Week** equity PnL, margin utilisation, and projected funding per day. Background alert toasts (thresholds configurable at the top of the file) fire when liquidation gets close, a position sits too long without an SL, or total risk crosses a limit.
+
+> **Two API limitations worth knowing** (probed against API 2.1.0): the position object carries no `info` payload and `getHistoricalPosition` returns nothing, so **per-position accrued funding cannot be shown at all** — only projected funding from the ticker — and **there is no entry timestamp**; the only field is `lastUpdate`, which refreshes constantly, and orders expose nothing better. The module therefore records when it first sees each position and labels it `seen`, which is accurate for anything opened while the module is running.
 
 ---
 
