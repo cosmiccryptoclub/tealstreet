@@ -14,7 +14,115 @@ const ALERT_NO_SL_MIN      = 15;  // minutes a position may sit without an SL be
 const ALERT_TOTAL_RISK_PCT = 15;  // total risk above this % of account → toast
 const ALERT_COOLDOWN_MIN   = 10;  // minimum minutes between repeats of the same alert
 const STALE_POS_MIN        = 60;  // age with no SL and no TP → stale flag
+const FLAG_RISK_PCT        = 5;   // one position risking more than this % of account → flag
+const FLAG_PROFIT_PCT      = 10;  // one position up more than this % of account → flag (trim?)
+const TRACK_PRUNE_MIN      = 10;  // minutes a tracked position may be missing before its record is dropped
+const TRACK_EXPIRY_DAYS    = 30;  // other accounts' records are kept this long, then garbage-collected
+const TRACK_FILE_PATH      = 'C:\\tealstreet\\position_tracker.json';  // mirrored here when the host allows file access
+const TRACK_FILE_MIN_SECS  = 15;  // minimum seconds between file writes
 // ─────────────────────────────────────────────────────────────
+
+// ── LOCAL FILE BACKUP ────────────────────────────────────────
+// localStorage is the only storage the module API offers and a logout or
+// data reset can clear it, so the tracker mirrors itself to a real file.
+// Two routes, tried in order:
+//   1. Node fs — silent, fixed path. Probed 15/09/2026 on the desktop app:
+//      NOT available (no require reaches the module), kept for future builds.
+//   2. File System Access API — you pick the file once, the handle is kept
+//      in IndexedDB and reused. Chromium re-prompts for write permission
+//      after a restart, so one click reconnects it.
+// Failing both, the Export/Import buttons do the same job by hand.
+const nodeFs = (() => {
+  try {
+    const req = (typeof require === 'function' && require) ||
+                (typeof window !== 'undefined' && window.require) || null;
+    if (!req) return null;
+    const fs = req('fs');
+    const path = req('path');
+    return fs && typeof fs.writeFileSync === 'function' && path ? { fs, path } : null;
+  } catch (e) { return null; }
+})();
+
+const hasFSA = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
+
+// a file handle can't live in localStorage, so keep it in IndexedDB
+const handleStore = (() => {
+  const DB = 'pm-tracker', STORE = 'kv', KEY = 'trackFile';
+  const open = () => new Promise((res, rej) => {
+    try {
+      const rq = indexedDB.open(DB, 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore(STORE);
+      rq.onsuccess = () => res(rq.result);
+      rq.onerror   = () => rej(rq.error);
+    } catch (e) { rej(e); }
+  });
+  return {
+    get: () => open().then((db) => new Promise((res, rej) => {
+      const rq = db.transaction(STORE, 'readonly').objectStore(STORE).get(KEY);
+      rq.onsuccess = () => res(rq.result || null);
+      rq.onerror   = () => rej(rq.error);
+    })),
+    set: (v) => open().then((db) => new Promise((res, rej) => {
+      const rq = db.transaction(STORE, 'readwrite').objectStore(STORE).put(v, KEY);
+      rq.onsuccess = () => res();
+      rq.onerror   = () => rej(rq.error);
+    })),
+  };
+})();
+
+const trackJson = (data) => JSON.stringify({
+  _note: 'Tealstreet Position Monitor tracking. Key = account|symbol|side. ' +
+         'seen = first sighting (ms), first = size at that moment, ' +
+         'peak = largest size seen, last = liveness stamp.',
+  updated: new Date().toISOString(),
+  positions: data,
+}, null, 2);
+
+// pull the positions map out of either an exported file or a raw store
+const trackFromJson = (parsed) =>
+  parsed && typeof parsed === 'object'
+    ? (parsed.positions && typeof parsed.positions === 'object' ? parsed.positions : parsed)
+    : null;
+
+const trackFileRead = () => {
+  if (!nodeFs) return null;
+  try {
+    if (!nodeFs.fs.existsSync(TRACK_FILE_PATH)) return null;
+    const parsed = JSON.parse(nodeFs.fs.readFileSync(TRACK_FILE_PATH, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed.positions && typeof parsed.positions === 'object' ? parsed.positions : parsed;
+  } catch (e) { return null; }
+};
+
+const trackFileWrite = (data) => {
+  if (!nodeFs) return false;
+  try {
+    const dir = nodeFs.path.dirname(TRACK_FILE_PATH);
+    if (!nodeFs.fs.existsSync(dir)) nodeFs.fs.mkdirSync(dir, { recursive: true });
+    nodeFs.fs.writeFileSync(TRACK_FILE_PATH, trackJson(data), 'utf8');
+    return true;
+  } catch (e) { return false; }
+};
+
+// union of two tracking stores: earliest sighting, largest peak
+const mergeTrack = (a, b) => {
+  const out = Object.assign({}, a || {});
+  Object.keys(b || {}).forEach((k) => {
+    const x = out[k];
+    const y = b[k];
+    if (!y || typeof y !== 'object') return;
+    if (!x) { out[k] = y; return; }
+    const seens = [x.seen, y.seen].filter((v) => typeof v === 'number');
+    const lasts = [x.last, y.last].filter((v) => typeof v === 'number');
+    out[k] = {
+      seen:  seens.length ? Math.min.apply(null, seens) : undefined,
+      first: x.first != null ? x.first : y.first,
+      peak:  Math.max(x.peak || 0, y.peak || 0),
+      last:  lasts.length ? Math.max.apply(null, lasts) : undefined,
+    };
+  });
+  return out;
+};
 
 // NOTE ON MISSING DATA (probed 22/08/2026, API 2.1.0)
 // The position object this build hands us carries no `info` (it is absent,
@@ -316,37 +424,169 @@ const Component = () => {
     return best;
   };
 
-  // fallback when the exchange reports nothing: remember when this module
-  // first saw each position. Approximate (and only from first sighting),
-  // so it is labelled "seen" rather than "opened".
-  const firstSeen = useRef(null);
-  if (firstSeen.current == null) {
-    try { firstSeen.current = JSON.parse(localStorage.getItem('pm-first-seen-v1') || '{}') || {}; }
-    catch (e) { firstSeen.current = {}; }
+  // ── POSITION TRACKING ────────────────────────────────────────
+  // The API exposes no entry time and no position history, so the module
+  // keeps its own record per position: when it was first seen, the size it
+  // was then, and the largest size it has reached. Peak size is what makes
+  // "how much is left after TP1/TP2" answerable. Persisted across restarts,
+  // pruned when a position closes.
+  const track = useRef(null);
+  const fileWroteAt = useRef(0);
+  const importRef = useRef(null);
+  if (track.current == null) {
+    let loaded = {};
+    try { loaded = JSON.parse(localStorage.getItem('pm-pos-track-v1') || 'null') || {}; }
+    catch (e) { loaded = {}; }
+    // carry over timestamps from the older first-seen-only store
+    try {
+      const old = JSON.parse(localStorage.getItem('pm-first-seen-v1') || 'null');
+      if (old && typeof old === 'object') {
+        Object.keys(old).forEach((k) => { if (!loaded[k]) loaded[k] = { seen: old[k] }; });
+      }
+    } catch (e) { /* ignore */ }
+    // the file wins nothing outright — the two stores are merged, so a
+    // cleared localStorage is rebuilt from disk and vice versa
+    track.current = mergeTrack(loaded, trackFileRead());
+    console.log('[Position Monitor] tracking store: localStorage' +
+      (nodeFs ? ' + file ' + TRACK_FILE_PATH + ' (node fs)'
+              : hasFSA ? ' + File System Access available — use "Link file" to mirror to disk'
+                       : ' only (this host offers modules no file access)'));
   }
+
+  // file-handle state: unsupported | none | needs-permission | ready
+  const [fileState, setFileState] = useState(
+    nodeFs ? 'ready' : hasFSA ? 'none' : 'unsupported');
+  const fileStateRef = useRef(fileState);
+  const setFile = (s) => { fileStateRef.current = s; setFileState(s); };
+  const handleRef = useRef(null);
+  const writing   = useRef(false);
+
+  const writeHandle = (force) => {
+    const hdl = handleRef.current;
+    if (!hdl || fileStateRef.current !== 'ready' || writing.current) return;
+    const now = Date.now();
+    if (!force && now - fileWroteAt.current < TRACK_FILE_MIN_SECS * 1000) return;
+    fileWroteAt.current = now;
+    writing.current = true;
+    const payload = trackJson(track.current);
+    Promise.resolve()
+      .then(() => hdl.createWritable())
+      .then((w) => Promise.resolve(w.write(payload)).then(() => w.close()))
+      .catch(() => setFile('needs-permission'))   // permission revoked or file gone
+      .then(() => { writing.current = false; });
+  };
+
+  const persistTrack = (force) => {
+    const t = track.current;
+    try { localStorage.setItem('pm-pos-track-v1', JSON.stringify(t)); } catch (e) { /* ignore */ }
+    if (nodeFs) {
+      const now = Date.now();
+      if (!force && now - fileWroteAt.current < TRACK_FILE_MIN_SECS * 1000) return;
+      fileWroteAt.current = now;
+      trackFileWrite(t);
+      return;
+    }
+    writeHandle(force);
+  };
+
+  // merge whatever the linked file already holds, then adopt it
+  const adoptHandle = (hdl) =>
+    Promise.resolve()
+      .then(() => hdl.getFile())
+      .then((f) => f.text())
+      .then((txt) => {
+        if (txt && txt.trim()) {
+          const incoming = trackFromJson(JSON.parse(txt));
+          if (incoming) track.current = mergeTrack(track.current, incoming);
+        }
+      })
+      .catch(() => { /* empty or unreadable file is fine */ })
+      .then(() => {
+        handleRef.current = hdl;
+        setFile('ready');
+        persistTrack(true);
+      });
+
+  // restore a previously linked file on load
   useEffect(() => {
-    const seen = firstSeen.current;
+    if (!hasFSA || nodeFs) return;
+    let dead = false;
+    handleStore.get()
+      .then((hdl) => {
+        if (dead || !hdl) return;
+        handleRef.current = hdl;
+        return Promise.resolve(hdl.queryPermission({ mode: 'readwrite' })).then((perm) => {
+          if (dead) return;
+          if (perm === 'granted') return adoptHandle(hdl);
+          setFile('needs-permission');
+        });
+      })
+      .catch(() => { /* no handle stored */ });
+    return () => { dead = true; };
+  }, []);
+  useEffect(() => {
+    const t = track.current;
+    const now = Date.now();
     const live = {};
     let changed = false;
     positions.forEach((p) => {
       const k = `${p.account}|${p.symbol}|${p.side}`;
       live[k] = true;
-      if (!seen[k]) { seen[k] = Date.now(); changed = true; }
+      const size = p.contracts || 0;
+      const rec = t[k];
+      if (!rec) {
+        t[k] = { seen: now, first: size, peak: size, last: now };
+        changed = true;
+      } else {
+        if (rec.seen == null)  { rec.seen = now; changed = true; }
+        if (rec.first == null && size > 0) { rec.first = size; changed = true; }
+        // scaling in raises the peak; trimming never lowers it
+        if (size > (rec.peak || 0) * 1.0001) { rec.peak = size; changed = true; }
+        // liveness stamp, refreshed at most once a minute so a ticking
+        // price doesn't rewrite storage on every render
+        if (!rec.last || now - rec.last > 60000) { rec.last = now; changed = true; }
+      }
     });
-    // only prune this account's entries — other accounts aren't in view
-    Object.keys(seen).forEach((k) => {
-      if (!live[k] && k.indexOf(activeAccount + '|') === 0) { delete seen[k]; changed = true; }
-    });
-    if (changed) {
-      try { localStorage.setItem('pm-first-seen-v1', JSON.stringify(seen)); } catch (e) { /* ignore */ }
+    // Pruning is deliberately slow: a websocket reconnect briefly reports an
+    // empty book, and wiping peak history on a blip would be unrecoverable.
+    // Only prune once positions have loaded, and only after a record has been
+    // missing for TRACK_PRUNE_MIN.
+    if (positions.length > 0) {
+      const activePrefix = activeAccount + '|';
+      Object.keys(t).forEach((k) => {
+        if (live[k]) return;
+        const rec = t[k];
+        if (!rec || typeof rec !== 'object') { delete t[k]; changed = true; return; }
+
+        if (k.indexOf(activePrefix) === 0) {
+          // this account's own closed positions — short grace window
+          if (!rec.last) { rec.last = now; changed = true; return; }
+          if (now - rec.last < TRACK_PRUNE_MIN * 60000) return;
+          delete t[k];
+          changed = true;
+          return;
+        }
+
+        // Another account, which usually means an account that was renamed or
+        // removed — those keys would otherwise accumulate forever. Keep only
+        // records that actually carry history, and only while they are recent.
+        const stamp = rec.last || rec.seen || 0;
+        if (rec.peak == null || now - stamp > TRACK_EXPIRY_DAYS * 86400000) {
+          delete t[k];
+          changed = true;
+        }
+      });
     }
+    if (changed) persistTrack();
   });
+
+  const trackOf = (p) => track.current[`${p.account}|${p.symbol}|${p.side}`] || null;
 
   const openInfo = (p) => {
     const t = posOpenTime(p);
     if (t) return { ms: t, exact: true };
-    const s = firstSeen.current[`${p.account}|${p.symbol}|${p.side}`];
-    return s ? { ms: s, exact: false } : null;
+    const rec = trackOf(p);
+    return rec && rec.seen ? { ms: rec.seen, exact: false } : null;
   };
   const fmtAge = (ms) => {
     const m = Math.floor(ms / 60000);
@@ -386,6 +626,18 @@ const Component = () => {
     );
   };
 
+  // SL orders no longer summing to the position size (used by the Resize
+  // button and the action flags, so the two can never disagree)
+  const slMismatch = (p) => {
+    const posNative = p.extra?.contractsNative || p.contracts;
+    const slTotal   = slTotalMap[`${p.symbol}-${p.side}`] || 0;
+    if (!(posNative > 0) || !(slTotal > 0)) return null;
+    const step = utils.getMarket(p.symbol, p.account)?.precision?.amount || 0;
+    const tol  = Math.max(step * 0.5, posNative * 0.001);
+    if (Math.abs(slTotal - posNative) <= tol) return null;
+    return { coverPct: (slTotal / posNative) * 100 };
+  };
+
   // worst case (SL fills) still leaves the trade net-positive:
   // realised profit already covers the loss between entry and SL
   const isRiskFree = (p) => {
@@ -394,7 +646,39 @@ const Component = () => {
     return (p.realizedPnl || 0) >= risk;
   };
 
+  // everything on a position that warrants a look, weighted by urgency.
+  // Drives the ⚠ badge, the Needs-action filter and the Action sort.
+  const actionFlags = (p) => {
+    const out = [];
+    const sl  = slMap[`${p.symbol}-${p.side}`];
+    const co  = closeOrdersMap[`${p.symbol}-${p.side}`];
+    const li  = liqInfo(p);
+    const risk    = slRiskUsd(p, sl);
+    const riskPct = accountBal > 0 && risk != null && risk > 0 ? (risk / accountBal) * 100 : 0;
+    const pnlPct  = accountBal > 0 ? ((p.unrealizedPnl || 0) / accountBal) * 100 : 0;
+    const covPct  = p.contracts > 0 && co ? (co.amount / p.contracts) * 100 : 0;
+
+    if (!sl)                     out.push({ w: 3, text: 'No stop loss' });
+    if (li && li.danger)         out.push({ w: 3, text: 'Liquidation only ' + li.distPct.toFixed(1) + '% away' });
+    const mm = slMismatch(p);
+    if (mm)                      out.push({ w: 2, text: 'SL covers ' + mm.coverPct.toFixed(0) + '% of the position' });
+    if (riskPct > FLAG_RISK_PCT) out.push({ w: 2, text: 'Risking ' + riskPct.toFixed(1) + '% of the account (limit ' + FLAG_RISK_PCT + '%)' });
+    if (covPct > 100.5)          out.push({ w: 2, text: 'Take-profits exceed the position size' });
+    if (pnlPct > FLAG_PROFIT_PCT) out.push({ w: 1, text: 'Up ' + pnlPct.toFixed(1) + '% of the account — consider trimming to bank some' });
+    if (!co || co.amount <= 0)   out.push({ w: 1, text: 'No take-profit orders' });
+    const op = openInfo(p);
+    if (op && Date.now() - op.ms > STALE_POS_MIN * 60000 && !sl && (!co || co.amount <= 0)) {
+      out.push({ w: 1, text: 'Open ' + fmtAge(Date.now() - op.ms) + ' with no SL and no TP' });
+    }
+    return out;
+  };
+  const actionScore = (p) => actionFlags(p).reduce((s, f) => s + f.w, 0);
+
   const filterDefs = [
+    { key: 'needsAction', label: '⚠ Needs action',
+      tip: 'Anything flagged: no stop loss, liquidation close, SL size mismatch, risk over ' + FLAG_RISK_PCT +
+           '% of account, TPs exceeding the position, unrealised profit over ' + FLAG_PROFIT_PCT + '%, no TPs, or stale',
+      test: (p) => actionFlags(p).length > 0 },
     { key: 'noSL',      label: 'No SL',       tip: 'Positions without any stop loss',
       test: (p) => !slMap[`${p.symbol}-${p.side}`] },
     { key: 'noTP',      label: 'No TP',       tip: 'Positions without any take-profit orders',
@@ -427,6 +711,14 @@ const Component = () => {
   const shownPositions = activeFilters.length
     ? positions.filter((p) => activeFilters.every((f) => f.test(p)))
     : positions;
+
+  // "Action needed" has no column of its own, so it is sorted here; antd
+  // leaves the row order alone when no column carries a sortOrder
+  const tablePositions = sort.key === 'action'
+    ? shownPositions.slice().sort((a, b) => (sort.dir === 'desc'
+        ? actionScore(b) - actionScore(a)
+        : actionScore(a) - actionScore(b)))
+    : shownPositions;
 
   const stats = useMemo(() => {
     let totalPnl = 0, totalNotional = 0, totalRisk = 0, lockedProfit = 0;
@@ -522,7 +814,7 @@ const Component = () => {
 
   const columns = [
     {
-      title: h('span', { title: 'Side, ticker (click to switch chart), funding rate and daily cost, and position age. This API build exposes no entry time, so "seen" = when this module first saw the position; it is accurate for anything opened while the module runs. Sorts by that time. Caret compacts the row. The row matching the charted symbol is highlighted.' }, 'Position ▸ seen'),
+      title: h('span', { title: 'Side, ticker (click to switch chart), funding rate and daily cost, and position age. A red ⚠ badge counts the things needing attention — hover it for the list. This API build exposes no entry time, so "seen" = when this module first saw the position; it is accurate for anything opened while the module runs. Sorts by that time. Caret compacts the row. The row matching the charted symbol is highlighted.' }, 'Position ▸ seen'),
       key: 'position',
       sorter: (a, b) => openedOf(a) - openedOf(b),
       sortOrder: sortOrderFor('position'),
@@ -543,7 +835,14 @@ const Component = () => {
         const sideTag = h(Tag, { color: r.side === PositionSide.Long ? 'green' : 'red', style: { margin: 0 } },
           r.side === PositionSide.Long ? 'LONG' : 'SHORT');
 
-        if (isCompact(r)) return h('div', { style: { whiteSpace: 'nowrap' } }, caret, sideTag, ' ', symEl);
+        const flags = actionFlags(r);
+        const flagBadge = flags.length > 0 ? h('span', {
+          style: { color: '#ff4d4f', fontWeight: 600, fontSize: 11, marginLeft: 6, cursor: 'help' },
+          title: 'Needs attention:\n• ' + flags.map((f) => f.text).join('\n• '),
+        }, '⚠ ' + flags.length) : null;
+
+        if (isCompact(r)) return h('div', { style: { whiteSpace: 'nowrap' } },
+          caret, sideTag, ' ', symEl, flagBadge);
 
         const f = fundingInfo(r);
         const paying = f && f.dailyUsd > 0;
@@ -555,7 +854,7 @@ const Component = () => {
         const stale = age != null && age > STALE_POS_MIN * 60000 &&
           !slMap[`${r.symbol}-${r.side}`] && (!co || co.amount <= 0);
         return h(Space, { direction: 'vertical', size: 2 },
-          h('div', null, caret, sideTag),
+          h('div', null, caret, sideTag, flagBadge),
           symEl,
           f && h('div', { style: { fontSize: 11, color: fundColor } }, (f.rate * 100).toFixed(4) + '%'),
           f && h('div', { style: { fontSize: 11, color: fundColor } },
@@ -580,21 +879,33 @@ const Component = () => {
       },
     },
     {
-      title: h('span', { title: 'Position size in coin, notional in USD, and exposure as % of account equity.' }, 'Size / % Acct'),
+      title: h('span', { title: 'Position size in coin, notional in USD, and exposure as % of account equity. Once a position has been trimmed, a line shows how much of its peak size is left — the peak is tracked by this module since the API exposes no position history.' }, 'Size / % Acct'),
       key: 'size',
       sorter: (a, b) => (a.notional || 0) - (b.notional || 0),
       sortOrder: sortOrderFor('size'),
       render: (_, r) => {
         const pct  = accountBal > 0 ? (r.notional / accountBal) * 100 : 0;
+        const rec  = trackOf(r);
+        const peak = rec && rec.peak > 0 ? rec.peak : null;
+        const leftPct = peak && r.contracts > 0 ? (r.contracts / peak) * 100 : null;
+        const trimmed = leftPct != null && leftPct < 99;
+
         if (isCompact(r)) return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap' } },
           fmtUsd(r.notional),
-          h('span', { style: { fontSize: 11, color: '#faad14' } }, ' · ' + fmtAcctPct(pct))
+          h('span', { style: { fontSize: 11, color: '#faad14' } }, ' · ' + fmtAcctPct(pct)),
+          trimmed && h('span', { style: { fontSize: 11, color: '#0ba7da' } }, ' · ' + leftPct.toFixed(0) + '% left')
         );
         const base = utils.getMarket(r.symbol, r.account)?.base || '';
         return h('div', null,
           h('div', null, fmtAmt(r.contracts) + (base ? ' ' + base : '')),
           h('div', { style: { fontSize: 11, opacity: 0.7 } }, fmtUsd(r.notional)),
-          h('div', { style: { fontSize: 11, color: '#faad14' } }, fmtAcctPct(pct) + ' of acct')
+          h('div', { style: { fontSize: 11, color: '#faad14' } }, fmtAcctPct(pct) + ' of acct'),
+          trimmed && h('div', {
+            style: { fontSize: 11, color: '#0ba7da' },
+            title: 'Largest size this module has seen on the position: ' + utils.formatNumber(peak) +
+                   (base ? ' ' + base : '') + '. Tracked locally since the API exposes no position history, ' +
+                   'so it counts from when the module first saw the position.',
+          }, leftPct.toFixed(0) + '% of peak ' + fmtAmt(peak) + (base ? ' ' + base : ''))
         );
       },
     },
@@ -650,6 +961,11 @@ const Component = () => {
             style: { fontSize: 11, color: rr >= 2 ? '#3f8600' : rr >= 1 ? '#faad14' : '#cf1322' },
             title: 'Planned reward : risk — profit if the whole TP ladder fills vs loss if the SL fills',
           }, 'R:R ' + rr.toFixed(1)),
+          pnlAcctPct > FLAG_PROFIT_PCT && h('div', {
+            style: { fontSize: 11, fontWeight: 600, color: '#faad14' },
+            title: 'This position alone is up more than ' + FLAG_PROFIT_PCT + '% of your account. ' +
+                   'Trimming some now banks profit and reduces how much of the gain a reversal can take back.',
+          }, '⚠ up ' + fmtAcctPct(pnlAcctPct) + ' acct — consider trimming'),
           tpBelowBE && h('div', { style: { fontSize: 11, fontWeight: 600, color: '#ff4d4f' } }, '⚠ avg TP below B/E')
         );
       },
@@ -704,8 +1020,10 @@ const Component = () => {
           );
           return h('div', { style: { fontSize: 12, whiteSpace: 'nowrap' } },
             h('span', { style: { color: '#ff4d4f' } }, utils.formatNumber(sl.price)),
-            h('span', { style: { fontSize: 11, color: risk > 0 ? '#fa8c16' : '#3f8600' } },
-              risk > 0 ? ' · -' + fmtAcctPct(riskPct) : ' · locked'),
+            h('span', {
+              style: { fontSize: 11, fontWeight: risk > 0 && riskPct > FLAG_RISK_PCT ? 600 : undefined,
+                       color: risk > 0 ? (riskPct > FLAG_RISK_PCT ? '#ff4d4f' : '#fa8c16') : '#3f8600' },
+            }, risk > 0 ? ' · -' + fmtAcctPct(riskPct) : ' · locked'),
             beArm && h('span', { style: { fontSize: 11, color: '#faad14' } }, ' ⏳'),
             tr && h('span', { style: { fontSize: 11, color: tr.activated ? '#3f8600' : '#faad14' } }, ' 📈'),
             li && li.danger && h('span', { style: { color: '#ff4d4f', fontWeight: 600 } }, ' · liq!')
@@ -723,12 +1041,7 @@ const Component = () => {
         const distPct  = curPrice > 0 ? (Math.abs(curPrice - sl.price) / curPrice) * 100 : 0;
 
         // SL size vs position size — flag when the SL no longer covers the position
-        const posNative = r.extra?.contractsNative || r.contracts;
-        const slTotal   = slTotalMap[`${r.symbol}-${r.side}`] || 0;
-        const step      = market?.precision?.amount || 0;
-        const tol       = Math.max(step * 0.5, posNative * 0.001);
-        const mismatch  = posNative > 0 && slTotal > 0 && Math.abs(slTotal - posNative) > tol;
-        const coverPct  = posNative > 0 ? (slTotal / posNative) * 100 : 0;
+        const mismatch = slMismatch(r);
 
         return h('div', null,
           h('div', { style: { color: '#ff4d4f' } }, utils.formatNumber(sl.price)),
@@ -736,6 +1049,11 @@ const Component = () => {
           risk > 0
             ? h('div', { style: { fontSize: 11, color: '#fa8c16' } }, '-' + fmtUsd(risk) + ' (' + fmtAcctPct(riskPct, 2) + ' acct)')
             : h('div', { style: { fontSize: 11, color: '#3f8600' } }, 'locks +' + fmtUsd(-risk) + ' (' + fmtAcctPct(riskPct, 2) + ' acct)'),
+          risk > 0 && riskPct > FLAG_RISK_PCT && h('div', {
+            style: { fontSize: 11, fontWeight: 600, color: '#ff4d4f' },
+            title: 'A single stop-out here costs more than ' + FLAG_RISK_PCT + '% of the account. ' +
+                   'Either tighten the stop or cut the position size.',
+          }, '⚠ risk ' + fmtAcctPct(riskPct) + ' of account'),
           beArmLine,
           trailLine,
           liqLine,
@@ -745,7 +1063,7 @@ const Component = () => {
             danger: true,
             style: { marginTop: 4, fontSize: 11, animation: 'slPulse 1.2s infinite' },
             onClick: () => resizeSL(r, sl),
-          }, '⚡ Resize SL (' + coverPct.toFixed(0) + '%)')
+          }, '⚡ Resize SL (' + mismatch.coverPct.toFixed(0) + '%)')
         );
       },
     },
@@ -957,12 +1275,13 @@ const Component = () => {
     h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' } },
       h('span', { style: { fontSize: 11, opacity: 0.6 } }, 'Sort:'),
       [
+        ['action',      '⚠ Action', 'Most-flagged positions first — no SL, liquidation close, SL mismatch, over-risk, TPs exceeding the position, big unrealised profit, no TPs or stale. Weighted by urgency'],
         ['position',    'Opened',  'Entry time — newest first, click again for oldest first'],
         ['size',        'Size',    'Position notional'],
         ['pnl',         'PnL',     'Unrealised PnL — most in profit first, click again for most in loss'],
         ['sl',          'Risk',    'Dollar risk at the stop loss; positions without an SL sort last'],
         ['closeOrders', 'TP %',    'Take-profit coverage as a share of the position'],
-        ['realised',    'Total',   'Realised + funding + unrealised combined'],
+        ['realised',    'Total',   'Realised + unrealised combined'],
       ].map(([key, label, tip]) => h(Button, {
         key: 'sort' + key,
         size: 'small',
@@ -975,10 +1294,111 @@ const Component = () => {
         size: 'small', style: { fontSize: 11 },
         title: 'Return to the exchange default order',
         onClick: () => setSort({ key: null, dir: 'desc' }),
-      }, 'Clear sort')
+      }, 'Clear sort'),
+      h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
+        h('span', {
+          style: { fontSize: 11, opacity: 0.55,
+                   color: fileState === 'needs-permission' ? '#faad14'
+                        : fileState === 'ready' ? '#3f8600' : undefined },
+          title: fileState === 'ready'
+              ? (nodeFs ? 'Mirrored to ' + TRACK_FILE_PATH
+                        : 'Mirrored to the linked file and merged back on load, so tracking survives a logout or cleared browser storage.')
+            : fileState === 'needs-permission'
+              ? 'A file is linked but the app needs permission again after the restart — click Reconnect.'
+            : fileState === 'none'
+              ? 'Tracking lives in browser storage only. Link a file to make it survive a logout or cleared storage.'
+              : 'This host offers modules no file access, so tracking lives in browser storage only. Use Export to keep a copy.',
+        }, fileState === 'ready' ? '💾 file linked'
+         : fileState === 'needs-permission' ? '💾 needs permission'
+         : '💾 local only'),
+        fileState === 'none' && h(Button, {
+          size: 'small', style: { fontSize: 11 },
+          title: 'Choose a file to mirror the tracking into — pick or create ' + TRACK_FILE_PATH +
+                 ' if you want a fixed location. Existing contents are merged, not overwritten.',
+          onClick: () => {
+            Promise.resolve()
+              .then(() => window.showSaveFilePicker({
+                suggestedName: 'position_tracker.json',
+                types: [{ description: 'JSON', accept: { 'application/json': ['.json'] } }],
+              }))
+              .then((hdl) => handleStore.set(hdl).catch(() => {}).then(() => adoptHandle(hdl))
+                .then(() => api.toast.success('Tracking linked to ' + hdl.name)))
+              .catch((e) => {
+                if (e && e.name !== 'AbortError') api.toast.error('Could not link file: ' + (e.message || e));
+              });
+          },
+        }, 'Link file'),
+        fileState === 'needs-permission' && h(Button, {
+          size: 'small', type: 'primary', style: { fontSize: 11 },
+          title: 'Grant write permission again for the linked file',
+          onClick: () => {
+            const hdl = handleRef.current;
+            if (!hdl) { setFile('none'); return; }
+            Promise.resolve(hdl.requestPermission({ mode: 'readwrite' }))
+              .then((perm) => {
+                if (perm !== 'granted') { api.toast.error('Permission denied'); return; }
+                return adoptHandle(hdl).then(() => api.toast.success('File reconnected'));
+              })
+              .catch((e) => api.toast.error('Could not reconnect: ' + (e?.message || e)));
+          },
+        }, 'Reconnect'),
+        h(Button, {
+          size: 'small', style: { fontSize: 11 },
+          title: 'Download a JSON copy of the position tracking (peak sizes, first-seen times)',
+          onClick: () => {
+            try {
+              const blob = new Blob([JSON.stringify({
+                _note: 'Tealstreet Position Monitor tracking backup',
+                updated: new Date().toISOString(),
+                positions: track.current,
+              }, null, 2)], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'position_tracker.json';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } catch (e) { api.toast.error('Export failed: ' + (e?.message || e)); }
+          },
+        }, 'Export'),
+        h(Button, {
+          size: 'small', style: { fontSize: 11 },
+          title: 'Restore from a previously exported file — records are merged, keeping the earliest sighting and largest peak',
+          onClick: () => importRef.current && importRef.current.click(),
+        }, 'Import'),
+        h('input', {
+          ref: importRef,
+          type: 'file',
+          accept: 'application/json,.json',
+          style: { display: 'none' },
+          onChange: (e) => {
+            const f = e.target.files && e.target.files[0];
+            if (!f) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              try {
+                const parsed = JSON.parse(String(reader.result));
+                const incoming = parsed && parsed.positions ? parsed.positions : parsed;
+                const before = Object.keys(track.current).length;
+                track.current = mergeTrack(track.current, incoming);
+                persistTrack(true);
+                api.toast.success('Imported tracking — ' + before + ' → ' +
+                  Object.keys(track.current).length + ' positions');
+                setFilters(Object.assign({}, filters));   // nudge a re-render
+              } catch (err) {
+                api.toast.error('Import failed: ' + (err?.message || err));
+              }
+            };
+            reader.readAsText(f);
+            e.target.value = '';
+          },
+        })
+      )
     ),
     h(Table, {
-      dataSource: shownPositions,
+      dataSource: tablePositions,
       columns: columns,
       rowKey: (r) => `${r.account}-${r.symbol}-${r.side}`,
       pagination: false,
