@@ -15,6 +15,16 @@ const REFRESH_SECS   = 2;    // other accounts are read synchronously, so re-ren
 const TWAP_SLICES    = 10;   // limit orders a TWAP trim is split into
 const ACCOUNT_COLORS = ['#0ba7da', '#b37feb', '#13c2c2', '#fadb14', '#eb2f96', '#a0d911'];
 
+// Exchange logos come from Tealstreet's own components.ExchangeIcon. A logo
+// that fails to render must not take the dashboard down, so each one sits in
+// this small error boundary (none if the runtime has no class components).
+const IconGuard = typeof React.Component === 'function' ? class extends React.Component {
+  constructor(props) { super(props); this.state = { bad: false }; }
+  static getDerivedStateFromError() { return { bad: true }; }
+  componentDidCatch() {}
+  render() { return this.state.bad ? null : this.props.children; }
+} : null;
+
 // ── ALERTS & FLAGS ───────────────────────────────────────────
 const ALERT_LIQ_WARN_PCT   = 15;  // liq closer than this % of price → orange
 const ALERT_LIQ_DANGER_PCT = 8;   // liq closer than this → red + toast
@@ -479,6 +489,35 @@ const Component = () => {
   const multi     = accounts.length > 1;
   const acctColor = (acc) => ACCOUNT_COLORS[Math.max(0, accounts.indexOf(acc)) % ACCOUNT_COLORS.length];
   const keyOf     = (p) => p.account + '|' + p.symbol + '|' + p.side;
+
+  // exchange behind an account name ("blofin-perps" → "blofin"); a position's
+  // exchangeName is the fallback. Called only at render time, after allPositions.
+  const exchangeByAcct = {};
+  const exchangeOf = (acc) => {
+    if (acc in exchangeByAcct) return exchangeByAcct[acc];
+    let ex = null;
+    try {
+      if (typeof utils.getExchangeNameFromAccountName === 'function') ex = utils.getExchangeNameFromAccountName(acc);
+    } catch (e) { ex = null; }
+    if (!ex || typeof ex !== 'string') {
+      const p = allPositions.find((x) => x.account === acc && typeof x.exchangeName === 'string' && x.exchangeName);
+      ex = p ? p.exchangeName : null;
+    }
+    exchangeByAcct[acc] = ex || null;
+    return exchangeByAcct[acc];
+  };
+  // small: 12 px (row tags), otherwise 14 px; the size is forced by the pm-exicon CSS below
+  const exIcon = (acc, small) => {
+    const ex = exchangeOf(acc);
+    if (!ex || !components || !components.ExchangeIcon) return null;
+    const icon = h(components.ExchangeIcon, { exchange: ex });
+    return h('span', {
+      key: 'exi-' + acc,
+      className: small ? 'pm-exicon pm-exicon-s' : 'pm-exicon',
+      title: ex,
+      style: { display: 'inline-flex', alignItems: 'center', lineHeight: 0, flex: '0 0 auto', verticalAlign: 'middle' },
+    }, IconGuard ? h(IconGuard, null, icon) : icon);
+  };
 
   const allPositions = [];
   (() => {
@@ -1157,11 +1196,15 @@ const Component = () => {
         }, r.symbol);
         const sideTag = h(Tag, { color: r.side === PositionSide.Long ? 'green' : 'red', style: { margin: 0 } },
           r.side === PositionSide.Long ? 'LONG' : 'SHORT');
+        const rowIcon = multi ? exIcon(r.account, true) : null;
+        // see-through tag, white text; the border keeps the account's colour (same as its card)
         const acctTag = multi ? h(Tag, {
-          color: acctColor(r.account),
-          style: { margin: '0 0 0 4px', fontSize: 10, lineHeight: '16px', padding: '0 4px', color: '#111' },
+          style: {
+            margin: '0 0 0 4px', fontSize: 10, lineHeight: '16px', padding: '0 4px',
+            background: 'transparent', color: '#fff', borderColor: acctColor(r.account),
+          },
           title: r.account + (otherAcct ? '' : ' — the active trading account'),
-        }, r.account) : null;
+        }, rowIcon, rowIcon ? ' ' : null, r.account) : null;
 
         const flags = actionFlags(r);
         const flagBadge = flags.length > 0 ? h('span', {
@@ -1509,6 +1552,7 @@ const Component = () => {
                        : '. Click a ticker in the table to make this the active trading account.'),
     },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 } },
+        exIcon(acc),
         h('strong', { style: { fontSize: 12, color: acctColor(acc) } }, acc),
         isActive && h(Tag, { color: 'blue', style: { margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 4px' } }, 'active'),
         s.noSlCount > 0 && h('span', {
@@ -1542,7 +1586,9 @@ const Component = () => {
       title: 'Show every account in the cards and the table',
     },
       h('strong', { style: { fontSize: 12 } }, 'All accounts'),
-      h('div', { style: { fontSize: 15, marginTop: 2 } }, accounts.length + ' accounts'),
+      h('div', { style: { fontSize: 15, marginTop: 2, display: 'flex', alignItems: 'center', gap: 6 } },
+        accounts.length + ' accounts',
+        accounts.map((acc) => exIcon(acc))),
       h('div', { style: Object.assign({}, stripLine, { opacity: 0.7 }) }, allPositions.length + ' open positions'),
       h('div', { style: Object.assign({}, stripLine, { opacity: 0.7 }) },
         scopeAll ? 'showing all — click an account to focus it' : 'click to show all')
@@ -1556,7 +1602,10 @@ const Component = () => {
       '0% { box-shadow: 0 0 0 0 rgba(255,77,79,0.7); }' +
       '70% { box-shadow: 0 0 0 8px rgba(255,77,79,0); }' +
       '100% { box-shadow: 0 0 0 0 rgba(255,77,79,0); }' +
-      '}'
+      '}' +
+      // whatever size ExchangeIcon draws at, keep it to a text-sized logo
+      '.pm-exicon img, .pm-exicon svg { width: 14px !important; height: 14px !important; display: block; }' +
+      '.pm-exicon-s img, .pm-exicon-s svg { width: 12px !important; height: 12px !important; }'
     ),
     accountStrip,
     h('div', { style: gridStyle },
