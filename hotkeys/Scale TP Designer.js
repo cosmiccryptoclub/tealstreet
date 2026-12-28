@@ -7,6 +7,9 @@
 //  coverage, avg exit, PnL if all fill, amount left open), then
 //  places reduce-only TP limits. Hedged-safe: a side toggle
 //  appears when both long and short are open.
+//  Module API 7.0.6: orders sized in native contracts (shown in
+//  coin); the ladder is planned BEFORE old TPs are cancelled; in
+//  hedged mode an opposite-side entry limit is never touched.
 // ============================================================
 
 // ── CONFIG ───────────────────────────────────────────────────
@@ -17,6 +20,40 @@ const DEF_FAR_PCT   = 2.0;   // prefilled far edge, % from current price
 const SKEW_POW      = 1.8;   // price skew strength (1 = flat)
 const SIZE_RATIO    = 2;     // size skew: biggest order ≈ this × smallest
 // ─────────────────────────────────────────────────────────────
+
+const HEDGED = (api.constants.PositionMode && api.constants.PositionMode.Hedged) || 'hedged';
+
+// position.contracts is BASE coin; order amounts are the venue's NATIVE
+// contracts. Never `extra.contractsNative || contracts`: when the venue
+// reports no native size that sends base as native. NaN = unknown.
+function nativeSizeOf(pos, market) {
+  if (!pos || !market) return NaN;
+  const source = market.isInverse ? pos.notional : pos.contracts;
+  const sizes = [
+    Math.abs(source) / (market.contractSize || 1),
+    Math.abs(pos.extra?.contractsNative ?? NaN),
+  ].filter(Number.isFinite);
+  // the venue's own figure can be stale, so take the larger
+  return sizes.length ? Math.max.apply(null, sizes) : NaN;
+}
+
+// what is still resting on an order, in native contracts
+function orderLeft(o) {
+  const n = o.extra?.remainingNative;
+  if (typeof n === 'number' && Number.isFinite(n)) return n;
+  if (typeof o.remaining === 'number' && Number.isFinite(o.remaining)) return o.remaining;
+  return Math.max(0, (o.amount || 0) - (o.filled || 0));
+}
+
+// this side's take-profits. In hedged mode a close-side order that isn't
+// reduce-only opens the other side, so it is not a TP and is left alone.
+function tpOrdersOf(symbol, account, closeSide, hedged) {
+  const { OrderType } = api.constants;
+  const open = api.exchange.getOrders({ symbol, account, status: 'open' }) || [];
+  return open.filter((o) =>
+    o.side === closeSide && o.type !== OrderType.StopLoss && o.type !== OrderType.TrailingStopLoss &&
+    !(hedged && o.reduceOnly === false && o.close !== true));
+}
 
 // shared ladder maths — used by both the live preview and placement so
 // they can never disagree. nearIsLow: which end of the range is closest
@@ -78,30 +115,26 @@ function computeLadder(opts) {
 
 async function placeLadder(pos, account, cfg) {
   const { orders, exchange, utils, toast, constants } = api;
-  const { PositionSide, OrderSide, OrderType } = constants;
+  const { PositionSide, OrderSide } = constants;
   const symbol = pos.symbol;
 
   const fresh = exchange.getPositions({ symbol, account });
   const live  = fresh && fresh.find((p) => p.side === pos.side);
   if (!live || !live.contracts) { toast.error('Position no longer open on ' + symbol); return; }
-  const posNative = live.extra?.contractsNative || live.contracts;
 
   const market  = utils.getMarket(symbol, account);
   const tick    = market?.precision?.price || 0;
   const amtStep = market?.precision?.amount || 0;
   const minAmt  = market?.limits?.amount?.min || 0;
   if (!amtStep) { toast.error('No market data for ' + symbol); return; }
+  const posNative = nativeSizeOf(live, market);
+  if (!(posNative >= amtStep)) { toast.error('Position size unknown on ' + symbol + ' — nothing sent'); return; }
   const isLong    = pos.side === PositionSide.Long;
   const closeSide = isLong ? OrderSide.Sell : OrderSide.Buy;
+  const hedged    = live.positionMode === HEDGED;
+  const coin      = (n) => (Math.abs(live.contracts) * n) / posNative;   // native → coin, for messages
 
-  if (cfg.replaceExisting) {
-    const all = exchange.getOrders({ symbol, account, status: 'open' });
-    const existing = all.filter((o) =>
-      o.type !== OrderType.StopLoss && o.type !== OrderType.TrailingStopLoss && o.side === closeSide
-    );
-    if (existing.length > 0) await orders.cancelOrders(account, existing);
-  }
-
+  // plan first: if no ladder fits, the existing TPs stay where they are
   const ladder = computeLadder({
     posNative, amtStep, minAmt,
     count: cfg.count, leavePct: cfg.leavePct,
@@ -109,6 +142,11 @@ async function placeLadder(pos, account, cfg) {
     nearIsLow: isLong,
   });
   if (!ladder) { toast.error('TP size too small for even 1 order'); return; }
+
+  if (cfg.replaceExisting) {
+    const existing = tpOrdersOf(symbol, account, closeSide, hedged);
+    if (existing.length > 0) await orders.cancelOrders(account, existing);
+  }
 
   const planned = [];
   for (const row of ladder.rows) {
@@ -129,12 +167,7 @@ async function placeLadder(pos, account, cfg) {
   // targets), which shrinks every order after the first. Amend any
   // trimmed order back to its intended size, then report real coverage.
   const intendedTotal = planned.reduce((s, p) => s + p.amount, 0);
-  const readActual = () => {
-    const open = exchange.getOrders({ symbol, account, status: 'open' }) || [];
-    return open.filter((o) =>
-      o.type !== OrderType.StopLoss && o.type !== OrderType.TrailingStopLoss && o.side === closeSide
-    );
-  };
+  const readActual = () => tpOrdersOf(symbol, account, closeSide, hedged);
   const findAt = (list, price) => list.find((o) => Math.abs((o.price || 0) - price) <= (tick || 0) / 2 + 1e-12);
 
   await utils.sleep(800);
@@ -143,7 +176,7 @@ async function placeLadder(pos, account, cfg) {
   for (const p of planned) {
     const o = findAt(resting, p.price);
     if (!o) continue;
-    const actual = o.remaining ?? o.amount ?? 0;
+    const actual = orderLeft(o);
     if (actual < p.amount - amtStep / 2) {
       try {
         await orders.updateOrder(account, o, { amount: p.amount, price: o.price });
@@ -158,7 +191,7 @@ async function placeLadder(pos, account, cfg) {
   let actualTotal = 0;
   planned.forEach((p) => {
     const o = findAt(resting, p.price);
-    if (o) actualTotal += o.remaining ?? o.amount ?? 0;
+    if (o) actualTotal += orderLeft(o);
   });
   const actualPct   = posNative > 0 ? (actualTotal / posNative) * 100 : 0;
   const intendedPct = posNative > 0 ? (intendedTotal / posNative) * 100 : 0;
@@ -167,12 +200,13 @@ async function placeLadder(pos, account, cfg) {
   if (ok) {
     toast.success(
       'Scaled TPs: ' + planned.length + ' orders ' + utils.formatNumber(cfg.lo) + ' → ' + utils.formatNumber(cfg.hi) +
-      ' · resting ' + utils.formatNumber(actualTotal) + ' (' + actualPct.toFixed(1) + '% of position)'
+      ' · resting ' + utils.formatNumber(coin(actualTotal)) + ' ' + (market.base || '') +
+      ' (' + actualPct.toFixed(1) + '% of position)'
     );
   } else {
     toast.error(
-      'Scaled TPs UNDERSIZED: resting ' + utils.formatNumber(actualTotal) + ' (' + actualPct.toFixed(1) +
-      '%) vs intended ' + utils.formatNumber(intendedTotal) + ' (' + intendedPct.toFixed(1) +
+      'Scaled TPs UNDERSIZED: resting ' + utils.formatNumber(coin(actualTotal)) + ' (' + actualPct.toFixed(1) +
+      '%) vs intended ' + utils.formatNumber(coin(intendedTotal)) + ' (' + intendedPct.toFixed(1) +
       '%) — check Open Orders'
     );
   }
@@ -237,8 +271,13 @@ function ScaleForm(props) {
   const isLong = pos.side === PositionSide.Long;
   const entry  = pos.entryPrice || 0;
   const mark   = ticker?.mark || ticker?.last || entry;
-  const posNative = pos.extra?.contractsNative || pos.contracts;
-  const acctBal   = exchange.getBalance(account)?.total || 0;
+  const posNative = nativeSizeOf(pos, market);
+  const sizeKnown = posNative > 0;
+  // ladder maths run in native contracts; the preview shows coin
+  const coinPer   = sizeKnown ? Math.abs(pos.contracts) / posNative : NaN;
+  // NaN = unknown since Module API 5.0.0 — the % line is then left out
+  const balTotal  = exchange.getBalance(account)?.total;
+  const acctBal   = Number.isFinite(balTotal) && balTotal > 0 ? balTotal : null;
 
   const switchSide = (s) => {
     setSide(s);
@@ -257,7 +296,7 @@ function ScaleForm(props) {
   const valid  = Number.isFinite(lo) && Number.isFinite(hi) && hi > lo && amtStep > 0;
 
   let stats = null;
-  if (valid) {
+  if (valid && sizeKnown) {
     const ladder = computeLadder({
       posNative, amtStep, minAmt,
       count: countN, leavePct: leaveN,
@@ -265,21 +304,23 @@ function ScaleForm(props) {
       nearIsLow: isLong,
     });
     if (ladder) {
-      let totNative = 0, totUsd = 0, pnl = 0, minOrd = Infinity, maxOrd = 0;
+      let totNative = 0, totCoin = 0, totUsd = 0, pnl = 0, minOrd = Infinity, maxOrd = 0;
       ladder.rows.forEach((row) => {
-        const amount = row.steps * amtStep;
+        const amount = row.steps * amtStep;          // native — what the order carries
+        const coin   = amount * coinPer;
         const price  = lo + (hi - lo) * row.frac;
         totNative += amount;
-        totUsd    += amount * price;
-        pnl       += (price - entry) * amount * (isLong ? 1 : -1);
-        if (amount < minOrd) minOrd = amount;
-        if (amount > maxOrd) maxOrd = amount;
+        totCoin   += coin;
+        totUsd    += coin * price;
+        pnl       += (price - entry) * coin * (isLong ? 1 : -1);
+        if (coin < minOrd) minOrd = coin;
+        if (coin > maxOrd) maxOrd = coin;
       });
-      const avgExit     = totNative > 0 ? totUsd / totNative : 0;
-      const leaveNative = Math.max(0, posNative - totNative);
+      const avgExit   = totCoin > 0 ? totUsd / totCoin : 0;
+      const leaveCoin = Math.max(0, Math.abs(pos.contracts) - totCoin);
       stats = {
-        n: ladder.n, totNative, totUsd, pnl, avgExit, leaveNative, minOrd, maxOrd,
-        leaveUsd:   leaveNative * mark,
+        n: ladder.n, totCoin, totUsd, pnl, avgExit, leaveCoin, minOrd, maxOrd,
+        leaveUsd:   leaveCoin * mark,
         coverPct:   posNative > 0 ? (totNative / posNative) * 100 : 0,
         avgMovePct: entry > 0 ? ((avgExit - entry) / entry) * 100 * (isLong ? 1 : -1) : 0,
       };
@@ -328,7 +369,7 @@ function ScaleForm(props) {
     ),
 
     h('div', { style: { fontSize: 11, opacity: 0.7, marginBottom: 10 } },
-      'Position: ' + utils.formatNumber(posNative) + (base ? ' ' + base : '') +
+      'Position: ' + utils.formatNumber(Math.abs(pos.contracts)) + (base ? ' ' + base : '') +
       ' · entry ' + utils.formatNumber(entry) + ' · now ' + utils.formatNumber(mark)),
 
     h('div', { style: rowStyle },
@@ -361,20 +402,22 @@ function ScaleForm(props) {
     h('div', { style: { background: '#141414', borderRadius: 6, padding: 10, marginBottom: 12 } },
       !valid
         ? h('div', { style: { fontSize: 11, color: '#fa8c16' } }, 'Enter two different prices for the range')
+        : !sizeKnown
+          ? h('div', { style: { fontSize: 11, color: '#ff4d4f' } }, 'Position size not reported yet — nothing can be sent')
         : !stats
           ? h('div', { style: { fontSize: 11, color: '#ff4d4f' } }, 'TP size too small for even 1 order')
           : h(React.Fragment, null,
               statLine('Orders', stats.n + ' × ' + (stats.minOrd === stats.maxOrd
-                ? '~' + utils.formatNumber(stats.totNative / stats.n)
+                ? '~' + utils.formatNumber(stats.totCoin / stats.n)
                 : utils.formatNumber(stats.minOrd) + '–' + utils.formatNumber(stats.maxOrd)) + (base ? ' ' + base : '')),
-              statLine('Total TP', utils.formatNumber(stats.totNative) + (base ? ' ' + base : '') + ' (' + utils.formatCurrency(stats.totUsd) + ')'),
+              statLine('Total TP', utils.formatNumber(stats.totCoin) + (base ? ' ' + base : '') + ' (' + utils.formatCurrency(stats.totUsd) + ')'),
               statLine('Covers', stats.coverPct.toFixed(1) + '% of position'),
               statLine('Avg exit', utils.formatNumber(stats.avgExit) + ' (' + (stats.avgMovePct >= 0 ? '+' : '') + stats.avgMovePct.toFixed(2) + '% from entry)'),
               statLine('PnL if all fill',
                 (stats.pnl >= 0 ? '+' : '-') + utils.formatCurrency(Math.abs(stats.pnl)) +
-                (acctBal > 0 ? ' (' + ((stats.pnl / acctBal) * 100).toFixed(2) + '% acct)' : ''),
+                (acctBal != null ? ' (' + ((stats.pnl / acctBal) * 100).toFixed(2) + '% acct)' : ''),
                 stats.pnl >= 0 ? '#3f8600' : '#cf1322'),
-              statLine('Left open', utils.formatNumber(stats.leaveNative) + (base ? ' ' + base : '') + ' (' + utils.formatCurrency(stats.leaveUsd) + ')', '#faad14'),
+              statLine('Left open', utils.formatNumber(stats.leaveCoin) + (base ? ' ' + base : '') + ' (' + utils.formatCurrency(stats.leaveUsd) + ')', '#faad14'),
               instantWarn && statLine('⚠ Warning', 'range crosses current price — nearest limits fill immediately', '#ff4d4f')
             )
     ),

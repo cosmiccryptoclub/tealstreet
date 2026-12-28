@@ -17,6 +17,8 @@
 //  itself is a real exchange order, so it still protects you
 //  when the app is closed — it just stops being moved.
 //  Hedged-safe: a side toggle appears when both sides are open.
+//  Module API 7.0.6: watches arms on every account (each read
+//  directly), and sizes the new stop BEFORE cancelling the old.
 // ============================================================
 
 // ── CONFIG (popup defaults) ──────────────────────────────────
@@ -27,6 +29,7 @@ const DEF_COVER_PCT      = 95;   // % of the position the stop covers
 const DEF_BASIS          = 'entry'; // measure activation from 'entry' or 'armed' (price when armed)
 const PRESET_TRAIL       = [0.5, 1, 2];
 const PRESET_CHECK       = [15, 60, 300];
+const WATCH_SECS         = 3;    // wake-up for the watcher (each arm still waits its own check interval)
 // ─────────────────────────────────────────────────────────────
 
 const trailArmedAtom = api.jotai.createStorageAtom('trail-sl-armed-v1', {});
@@ -40,37 +43,123 @@ function trailStopPrice(price, side, trailPct, tick) {
   return utils.math.adjust(raw, tick);
 }
 
-// cancel this side's stops and place a fresh one at `stopPrice`
-// covering coverPct of the position
+// ── 7.0.6 STOP HELPERS (same block in every stop-moving hotkey) ──
+// position.contracts is BASE coin; order amounts are the venue's NATIVE
+// contracts. Never `extra.contractsNative || contracts`: when the venue
+// reports no native size that sends base as native. NaN = unknown.
+function nativeSizeOf(pos, market) {
+  if (!pos || !market) return NaN;
+  const source = market.isInverse ? pos.notional : pos.contracts;
+  const sizes = [
+    Math.abs(source) / (market.contractSize || 1),
+    Math.abs(pos.extra?.contractsNative ?? NaN),
+  ].filter(Number.isFinite);
+  // the venue's own figure can be stale, so take the larger
+  return sizes.length ? Math.max.apply(null, sizes) : NaN;
+}
+
+// this side's stops — an opening stop for the other side (hedged mode,
+// not reduce-only) is not protection and is left alone
+function protectiveStopsOf(symbol, account, closeSide) {
+  const { OrderType } = api.constants;
+  const open = api.exchange.getOrders({ symbol, account, status: 'open' }) || [];
+  return open.filter((o) =>
+    (o.type === OrderType.StopLoss || o.type === OrderType.TrailingStopLoss) &&
+    o.side === closeSide && !(o.reduceOnly === false && o.close !== true));
+}
+
+// size + round a full-position stop (Module API 4.1.0). Throws on an unknown
+// or off-lot size — call it before cancelling anything.
+function prepareStop(pos, price, market, account) {
+  const { utils } = api;
+  if (!market) throw new Error('market data not loaded for ' + pos.symbol + ' — stop left unchanged');
+  if (typeof utils.preparePositionStopLoss === 'function') {
+    const exName = pos.exchangeName ||
+      (typeof utils.getExchangeNameFromAccountName === 'function'
+        ? utils.getExchangeNameFromAccountName(account) : undefined);
+    return utils.preparePositionStopLoss(pos, price, market, exName);
+  }
+  const step   = market.precision?.amount || 0;
+  const amount = nativeSizeOf(pos, market);
+  if (!(amount > 0) || amount < step) throw new Error('position size unknown — stop left unchanged');
+  const tick = market.precision?.price || 0;
+  return {
+    amount: step ? utils.math.adjust(amount, step) : amount,
+    price:  tick ? utils.math.adjust(price, tick) : price,
+  };
+}
+
+// cancel the old stops, then place the prepared one
+async function swapStop(symbol, account, closeSide, oldStops, amount, price) {
+  const { orders, constants } = api;
+  if (oldStops.length > 0) await orders.cancelOrders(account, oldStops);
+  try {
+    await orders.placeStopLossOrder(symbol, account, closeSide, {
+      type: constants.OrderType.StopLoss,
+      amount,
+      price,
+      triggerType: constants.OrderStopTriggerType.MarkPrice,
+    });
+  } catch (e) {
+    if (oldStops.length === 0) throw e;
+    throw new Error((e?.message || e) + ' — the old stop was already cancelled, so ' + symbol + ' has NO stop now');
+  }
+}
+// ─────────────────────────────────────────────────────────────
+
+// The armed position, read from its OWN account: the positions hook may
+// cover only the active account, so an arm on another one would never move.
+function armedPosition(a, hookPositions, activeAccount) {
+  const { exchange, utils } = api;
+  let list = [];
+  try { list = exchange.getPositions({ symbol: a.symbol, account: a.account }) || []; } catch (e) { list = []; }
+  let p = list.find((x) => x.side === a.side && Math.abs(x.contracts) > 0);
+  if (!p) {
+    p = (hookPositions || []).find((x) =>
+      x.symbol === a.symbol && x.side === a.side && Math.abs(x.contracts) > 0 &&
+      (x.account == null ? a.account === activeAccount : x.account === a.account));
+  }
+  if (!p) return null;
+  return Object.assign({}, p, { account: a.account, ticker: p.ticker || utils.getTicker(a.symbol, a.account) });
+}
+
+// an account counts as loaded while it shows any position — a disconnected
+// account reads empty and must not lose its arms
+function accountLoaded(account, hookPositions, activeAccount) {
+  if (account === activeAccount) return true;
+  if ((hookPositions || []).some((x) => x.account === account)) return true;
+  try { return (api.exchange.getPositions({ account }) || []).some((x) => Math.abs(x.contracts) > 0); }
+  catch (e) { return false; }
+}
+
+// cancel this side's stops and place a fresh one at `stopPrice` covering
+// coverPct of the position. Everything is sized before anything is cancelled.
 async function moveStop(p, stopPrice, coverPct) {
-  const { orders, exchange, utils, constants } = api;
-  const { PositionSide, OrderSide, OrderType, OrderStopTriggerType } = constants;
+  const { utils, constants } = api;
+  const { PositionSide, OrderSide } = constants;
+  const market    = utils.getMarket(p.symbol, p.account);
+  const closeSide = p.side === PositionSide.Long ? OrderSide.Sell : OrderSide.Buy;
 
-  const market  = utils.getMarket(p.symbol, p.account);
-  const amtStep = market?.precision?.amount || 0;
-  const minAmt  = market?.limits?.amount?.min || 0;
-
-  const posNative = p.extra?.contractsNative || p.contracts;
-  let amount = amtStep > 0
-    ? utils.math.adjust(Math.floor((posNative * coverPct / 100) / amtStep + 1e-9) * amtStep, amtStep)
-    : posNative * coverPct / 100;
-  if (amount <= 0 || (minAmt && amount < minAmt)) {
-    throw new Error('cover size below exchange minimum');
+  let prep;
+  if (coverPct >= 100) {
+    prep = prepareStop(p, stopPrice, market, p.account);
+  } else {
+    const amtStep   = market?.precision?.amount || 0;
+    const minAmt    = market?.limits?.amount?.min || 0;
+    const posNative = nativeSizeOf(p, market);
+    if (!(posNative > 0) || !(amtStep > 0)) throw new Error('position size unknown — stop left unchanged');
+    const amount = utils.math.adjust(Math.floor((posNative * coverPct / 100) / amtStep + 1e-9) * amtStep, amtStep);
+    // an amount of 0 would be a FULL-position stop, so never send below one lot
+    if (!(amount >= amtStep) || (minAmt && amount < minAmt)) {
+      throw new Error('cover size below exchange minimum — stop left unchanged');
+    }
+    const tick = market.precision?.price || 0;
+    prep = { amount, price: tick ? utils.math.adjust(stopPrice, tick) : stopPrice };
   }
 
-  const closeSide = p.side === PositionSide.Long ? OrderSide.Sell : OrderSide.Buy;
-  const all = exchange.getOrders({ symbol: p.symbol, account: p.account, status: 'open' }) || [];
-  const slOrders = all.filter((o) =>
-    (o.type === OrderType.StopLoss || o.type === OrderType.TrailingStopLoss) && o.side === closeSide
-  );
-  if (slOrders.length > 0) await orders.cancelOrders(p.account, slOrders);
-
-  await orders.placeStopLossOrder(p.symbol, p.account, closeSide, {
-    amount,
-    price: stopPrice,
-    triggerType: OrderStopTriggerType.MarkPrice,
-  });
-  return amount;
+  await swapStop(p.symbol, p.account, closeSide,
+    protectiveStopsOf(p.symbol, p.account, closeSide), prep.amount, prep.price);
+  return prep.amount;
 }
 
 function TrailForm(props) {
@@ -118,7 +207,11 @@ function TrailForm(props) {
   const ticker  = utils.getTicker(symbol, account);
   const entry   = pos.entryPrice || 0;
   const mark    = ticker?.mark || ticker?.last || entry;
-  const posNative = pos.extra?.contractsNative || pos.contracts;
+  const posNative = nativeSizeOf(pos, market);
+  const sizeKnown = posNative > 0;
+  // amounts are worked in native contracts, shown in coin
+  const coinOf  = (n) => (sizeKnown ? (Math.abs(pos.contracts) * n) / posNative : NaN);
+  const fmtCoin = (n) => (Number.isFinite(n) ? utils.formatNumber(n) + (base ? ' ' + base : '') : '—');
 
   const actN   = Math.max(0, Math.min(500, Number(actPct)   || 0));
   const trailN = Math.max(0.05, Math.min(90, Number(trailPct) || 0));
@@ -139,10 +232,10 @@ function TrailForm(props) {
   // where the stop would sit the moment trailing starts
   const firstStop = trailStopPrice(already ? mark : activateP, pos.side, trailN, tick);
   const lockPct   = entry > 0 ? ((isLong ? firstStop - entry : entry - firstStop) / entry) * 100 : 0;
-  const coverAmt  = amtStep > 0
+  const coverAmt  = !sizeKnown ? NaN : amtStep > 0
     ? Math.floor((posNative * coverN / 100) / amtStep + 1e-9) * amtStep
     : posNative * coverN / 100;
-  const runnerAmt = Math.max(0, posNative - coverAmt);
+  const runnerAmt = sizeKnown ? Math.max(0, posNative - coverAmt) : 0;
 
   const fieldStyle = {
     width: 70, padding: '2px 6px', background: '#141414', color: '#eee',
@@ -247,9 +340,10 @@ function TrailForm(props) {
         ' (' + (lockPct >= 0 ? 'locks +' : 'risks ') + lockPct.toFixed(2) + '% vs entry)',
         lockPct >= 0 ? '#3f8600' : '#fa8c16',
         'Where the stop lands when trailing starts — negative means the first stop is still below entry'),
-      statLine('Stop covers', utils.formatNumber(coverAmt) + (base ? ' ' + base : '') + ' (' + coverN + '%)'),
-      runnerAmt > 0 && statLine('Runs free', utils.formatNumber(runnerAmt) + (base ? ' ' + base : ''), '#faad14',
+      statLine('Stop covers', fmtCoin(coinOf(coverAmt)) + ' (' + coverN + '%)'),
+      runnerAmt > 0 && statLine('Runs free', fmtCoin(coinOf(runnerAmt)), '#faad14',
         'This part of the position has no stop and keeps running'),
+      !sizeKnown && statLine('⚠ Size', 'position size not reported yet — the stop waits until it is', '#faad14'),
       !instant && already && statLine('⚠ Note', 'already past activation — starts trailing immediately', '#faad14')
     ),
 
@@ -276,15 +370,23 @@ function TrailForm(props) {
 
 function useHotkeyHandler() {
   const { useActiveSymbol, useActiveAccount, usePositions } = api.hooks;
-  const { PositionSide, OrderSide, OrderType } = api.constants;
+  const { PositionSide, OrderSide } = api.constants;
   const [activeSymbol]  = useActiveSymbol();
   const [activeAccount] = useActiveAccount();
   const [armed, setArmed] = api.jotai.useAtom(trailArmedAtom);
-  const positions = usePositions({ includeMultipleAccounts: true });
+  const positions = usePositions({ includeMultipleAccounts: true }) || [];
   const lastCheck = React.useRef({});
   const busy      = React.useRef(false);
 
-  // watcher — throttled per record by its own check interval
+  // other accounts' prices don't re-render this hotkey, so tick on a timer too
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    const id = setInterval(() => setTick((n) => (n + 1) % 1000000), WATCH_SECS * 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // watcher — throttled per record by its own check interval; each arm is
+  // read from its own account
   React.useEffect(() => {
     const keys = Object.keys(armed || {});
     if (keys.length === 0 || busy.current) return;
@@ -296,13 +398,10 @@ function useHotkeyHandler() {
     keys.forEach((key) => {
       const a = next[key];
       if (!a) return;
-      const p = positions.find((x) =>
-        x.symbol === a.symbol && x.side === a.side && (x.account == null || x.account === a.account)
-      );
-      if (!p || !p.contracts) {
+      const p = armedPosition(a, positions, activeAccount);
+      if (!p) {
         // only disarm when this account's data is actually visible
-        const visible = a.account === activeAccount || positions.some((x) => x.account === a.account);
-        if (visible) { delete next[key]; changed = true; }
+        if (accountLoaded(a.account, positions, activeAccount)) { delete next[key]; changed = true; }
         return;
       }
       if (lastCheck.current[key] && now - lastCheck.current[key] < a.checkSecs * 1000) return;
@@ -326,10 +425,7 @@ function useHotkeyHandler() {
 
       // the resting stop IS the high-water record — only ever improve on it
       const closeSide = isLong ? OrderSide.Sell : OrderSide.Buy;
-      const open = api.exchange.getOrders({ symbol: p.symbol, account: p.account, status: 'open' }) || [];
-      const stops = open.filter((o) =>
-        (o.type === OrderType.StopLoss || o.type === OrderType.TrailingStopLoss) && o.side === closeSide
-      );
+      const stops = protectiveStopsOf(p.symbol, p.account, closeSide);
       let best = null;
       stops.forEach((o) => {
         if (best == null) best = o.price;
@@ -351,11 +447,11 @@ function useHotkeyHandler() {
         try {
           await moveStop(w.p, w.want, w.coverPct);
           api.toast.success(
-            'Trail SL: ' + w.p.symbol + ' stop → ' + api.utils.formatNumber(w.want) +
+            'Trail SL: ' + w.p.symbol + ' on ' + w.p.account + ' stop → ' + api.utils.formatNumber(w.want) +
             (w.prev == null ? ' (trailing started)' : '')
           );
         } catch (e) {
-          api.toast.error('Trail SL failed on ' + w.p.symbol + ': ' + (e?.message || e));
+          api.toast.error('Trail SL failed on ' + w.p.symbol + ' on ' + w.p.account + ': ' + (e?.message || e));
         }
       }
       busy.current = false;

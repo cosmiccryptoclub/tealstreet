@@ -9,36 +9,117 @@
 //  Armed state persists across restarts, but the watcher only
 //  runs while Tealstreet is open (client-side, not exchange-side).
 //  Hedged-safe: a side toggle appears when both sides are open.
+//  Module API 7.0.6: watches arms on every account (each read
+//  directly), and sizes the new stop BEFORE cancelling the old.
 // ============================================================
 
 // ── CONFIG ───────────────────────────────────────────────────
 const DEF_TRIGGER_PCT = 5;          // default trigger (price move %)
 const PRESET_PCTS     = [3, 5, 10]; // preset buttons in the popup
+const WATCH_SECS      = 3;          // re-check armed positions this often
 // ─────────────────────────────────────────────────────────────
 
 const autoBeArmedAtom = api.jotai.createStorageAtom('auto-be-armed-v1', {});
 
+// ── 7.0.6 STOP HELPERS (same block in every stop-moving hotkey) ──
+// position.contracts is BASE coin; order amounts are the venue's NATIVE
+// contracts. Never `extra.contractsNative || contracts`: when the venue
+// reports no native size that sends base as native. NaN = unknown.
+function nativeSizeOf(pos, market) {
+  if (!pos || !market) return NaN;
+  const source = market.isInverse ? pos.notional : pos.contracts;
+  const sizes = [
+    Math.abs(source) / (market.contractSize || 1),
+    Math.abs(pos.extra?.contractsNative ?? NaN),
+  ].filter(Number.isFinite);
+  // the venue's own figure can be stale, so take the larger
+  return sizes.length ? Math.max.apply(null, sizes) : NaN;
+}
+
+// this side's stops — an opening stop for the other side (hedged mode,
+// not reduce-only) is not protection and is left alone
+function protectiveStopsOf(symbol, account, closeSide) {
+  const { OrderType } = api.constants;
+  const open = api.exchange.getOrders({ symbol, account, status: 'open' }) || [];
+  return open.filter((o) =>
+    (o.type === OrderType.StopLoss || o.type === OrderType.TrailingStopLoss) &&
+    o.side === closeSide && !(o.reduceOnly === false && o.close !== true));
+}
+
+// size + round a full-position stop (Module API 4.1.0). Throws on an unknown
+// or off-lot size — call it before cancelling anything.
+function prepareStop(pos, price, market, account) {
+  const { utils } = api;
+  if (!market) throw new Error('market data not loaded for ' + pos.symbol + ' — stop left unchanged');
+  if (typeof utils.preparePositionStopLoss === 'function') {
+    const exName = pos.exchangeName ||
+      (typeof utils.getExchangeNameFromAccountName === 'function'
+        ? utils.getExchangeNameFromAccountName(account) : undefined);
+    return utils.preparePositionStopLoss(pos, price, market, exName);
+  }
+  const step   = market.precision?.amount || 0;
+  const amount = nativeSizeOf(pos, market);
+  if (!(amount > 0) || amount < step) throw new Error('position size unknown — stop left unchanged');
+  const tick = market.precision?.price || 0;
+  return {
+    amount: step ? utils.math.adjust(amount, step) : amount,
+    price:  tick ? utils.math.adjust(price, tick) : price,
+  };
+}
+
+// cancel the old stops, then place the prepared one
+async function swapStop(symbol, account, closeSide, oldStops, amount, price) {
+  const { orders, constants } = api;
+  if (oldStops.length > 0) await orders.cancelOrders(account, oldStops);
+  try {
+    await orders.placeStopLossOrder(symbol, account, closeSide, {
+      type: constants.OrderType.StopLoss,
+      amount,
+      price,
+      triggerType: constants.OrderStopTriggerType.MarkPrice,
+    });
+  } catch (e) {
+    if (oldStops.length === 0) throw e;
+    throw new Error((e?.message || e) + ' — the old stop was already cancelled, so ' + symbol + ' has NO stop now');
+  }
+}
+// ─────────────────────────────────────────────────────────────
+
+// The armed position, read from its OWN account: the positions hook may
+// cover only the active account, so an arm on another one would never fire.
+function armedPosition(a, hookPositions, activeAccount) {
+  const { exchange, utils } = api;
+  let list = [];
+  try { list = exchange.getPositions({ symbol: a.symbol, account: a.account }) || []; } catch (e) { list = []; }
+  let p = list.find((x) => x.side === a.side && Math.abs(x.contracts) > 0);
+  if (!p) {
+    p = (hookPositions || []).find((x) =>
+      x.symbol === a.symbol && x.side === a.side && Math.abs(x.contracts) > 0 &&
+      (x.account == null ? a.account === activeAccount : x.account === a.account));
+  }
+  if (!p) return null;
+  return Object.assign({}, p, { account: a.account, ticker: p.ticker || utils.getTicker(a.symbol, a.account) });
+}
+
+// an account counts as loaded while it shows any position — a disconnected
+// account reads empty and must not lose its arms
+function accountLoaded(account, hookPositions, activeAccount) {
+  if (account === activeAccount) return true;
+  if ((hookPositions || []).some((x) => x.account === account)) return true;
+  try { return (api.exchange.getPositions({ account }) || []).some((x) => Math.abs(x.contracts) > 0); }
+  catch (e) { return false; }
+}
+
 async function moveToBE(p) {
-  const { orders, exchange, utils, toast, constants } = api;
-  const { PositionSide, OrderSide, OrderType, OrderStopTriggerType } = constants;
-  const market = utils.getMarket(p.symbol, p.account);
-  const tick   = market?.precision?.price || 0;
-  const be     = utils.math.adjust(p.entryPrice, tick);
-  const posNative = p.extra?.contractsNative || p.contracts;
+  const { utils, toast, constants } = api;
+  const { PositionSide, OrderSide } = constants;
+  const market    = utils.getMarket(p.symbol, p.account);
   const closeSide = p.side === PositionSide.Long ? OrderSide.Sell : OrderSide.Buy;
-
-  const all = exchange.getOrders({ symbol: p.symbol, account: p.account, status: 'open' });
-  const slOrders = all.filter((o) =>
-    (o.type === OrderType.StopLoss || o.type === OrderType.TrailingStopLoss) && o.side === closeSide
-  );
-  if (slOrders.length > 0) await orders.cancelOrders(p.account, slOrders);
-
-  await orders.placeStopLossOrder(p.symbol, p.account, closeSide, {
-    amount: posNative,
-    price: be,
-    triggerType: OrderStopTriggerType.MarkPrice,
-  });
-  toast.success('Auto-BE: ' + p.symbol + ' SL moved to entry (' + utils.formatNumber(be) + ')');
+  // sized and rounded first — a refusal throws with the old stop untouched
+  const prep     = prepareStop(p, p.entryPrice, market, p.account);
+  const oldStops = protectiveStopsOf(p.symbol, p.account, closeSide);
+  await swapStop(p.symbol, p.account, closeSide, oldStops, prep.amount, prep.price);
+  toast.success('Auto-BE: ' + p.symbol + ' on ' + p.account + ' SL moved to entry (' + utils.formatNumber(prep.price) + ')');
 }
 
 function ArmForm(props) {
@@ -166,11 +247,18 @@ function useHotkeyHandler() {
   const [activeSymbol]  = useActiveSymbol();
   const [activeAccount] = useActiveAccount();
   const [armed, setArmed] = api.jotai.useAtom(autoBeArmedAtom);
-  const positions = usePositions({ includeMultipleAccounts: true });
+  const positions = usePositions({ includeMultipleAccounts: true }) || [];
   const firedRef  = React.useRef({});
 
-  // watcher — re-runs whenever positions/prices refresh; covers every
-  // connected account, so switching symbol or account never pauses it
+  // other accounts' prices don't re-render this hotkey, so tick on a timer too
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    const id = setInterval(() => setTick((n) => (n + 1) % 1000000), WATCH_SECS * 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // watcher — re-runs on every refresh and tick; each arm is read from its
+  // own account, so switching symbol or account never pauses it
   React.useEffect(() => {
     const keys = Object.keys(armed || {});
     if (keys.length === 0) return;
@@ -179,14 +267,11 @@ function useHotkeyHandler() {
     keys.forEach((key) => {
       const a = next[key];
       if (!a) return;
-      const p = positions.find((x) =>
-        x.symbol === a.symbol && x.side === a.side && (x.account == null || x.account === a.account)
-      );
-      if (!p || !p.contracts) {
+      const p = armedPosition(a, positions, activeAccount);
+      if (!p) {
         // disarm only when we can actually see this account's data —
         // otherwise a disconnected account would wrongly lose its arm
-        const accountVisible = a.account === activeAccount || positions.some((x) => x.account === a.account);
-        if (accountVisible) {
+        if (accountLoaded(a.account, positions, activeAccount)) {
           delete next[key];                            // position closed — disarm
           changed = true;
         }
@@ -202,7 +287,7 @@ function useHotkeyHandler() {
       delete next[key];                                // one-shot
       changed = true;
       moveToBE(p).catch((e) =>
-        api.toast.error('Auto-BE failed on ' + p.symbol + ': ' + (e?.message || e))
+        api.toast.error('Auto-BE failed on ' + p.symbol + ' on ' + p.account + ': ' + (e?.message || e))
       );
     });
     if (changed) setArmed(next);

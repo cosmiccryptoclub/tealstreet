@@ -3,6 +3,8 @@
 //  Sets max leverage (capped) for the symbol before entry.
 //  Randomised market buy slices summing to POSITION_USD notional.
 //  No auto SL or TPs — place manually after entry.
+//  Module API 7.0.6: leverage via api.orders; an unknown size
+//  sends nothing (and leaves leverage alone).
 // ============================================================
 
 // ── CONFIG ───────────────────────────────────────────────────
@@ -18,7 +20,7 @@ function useHotkeyHandler() {
   const [activeAccount] = useActiveAccount();
 
   return async () => {
-    const { orders, utils, exchange, toast, constants } = api;
+    const { orders, utils, toast, constants } = api;
     const { OrderSide } = constants;
 
     const NOTIONAL_USD = POSITION_USD;
@@ -32,20 +34,13 @@ function useHotkeyHandler() {
       const maxLev  = market.limits?.leverage?.max;
       const lev     = maxLev ? Math.min(maxLev, MAX_LEVERAGE) : MAX_LEVERAGE;
 
-      // setLeverage lives on api.exchange in newer builds, api.orders in this one;
-      // both take (accountName, symbol, leverage)
-      const levHome = typeof exchange.setLeverage === 'function' ? exchange
-                    : typeof orders.setLeverage === 'function' ? orders : null;
-      let levApplied = false;
-      try {
-        if (!levHome) throw new Error('setLeverage not available in this build');
-        await levHome.setLeverage(activeAccount, activeSymbol, lev);
-        levApplied = true;
-      } catch (e) {
-        toast.error('setLeverage failed: ' + (e?.message || e) + ' — entering at current leverage');
-      }
-
       const totalNative = utils.convertNotionalToNative(NOTIONAL_USD, activeSymbol, activeAccount);
+
+      // NaN = unknown since Module API 5.0.0 — refuse before anything is sent
+      if (!Number.isFinite(totalNative) || !(amtStep > 0)) {
+        toast.error('Size unknown on ' + activeSymbol + ' (no price or market data yet) — nothing sent');
+        return;
+      }
       const totalSteps  = Math.floor(totalNative / amtStep + 1e-9);
       const minSteps    = Math.max(1, Math.ceil(minAmt / amtStep - 1e-9));
       const nSlices     = Math.min(SWARM_SLICES, Math.floor(totalSteps / minSteps));
@@ -62,6 +57,17 @@ function useHotkeyHandler() {
         counts[idx] += 1;
       }
       const slices = counts.map((c) => utils.math.adjust(c * amtStep, amtStep));
+
+      // every write goes through api.orders since Module API 4.0.0 (the old
+      // api.exchange.setLeverage fallback is gone); set only once the size is known
+      let levApplied = false;
+      try {
+        if (typeof orders.setLeverage !== 'function') throw new Error('api.orders.setLeverage not available in this build');
+        await orders.setLeverage(activeAccount, activeSymbol, lev);
+        levApplied = true;
+      } catch (e) {
+        toast.error('setLeverage failed: ' + (e?.message || e) + ' — entering at current leverage');
+      }
 
       await Promise.all(
         slices.map((amount) =>

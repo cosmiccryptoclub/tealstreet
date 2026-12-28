@@ -20,10 +20,10 @@ Custom hotkey scripts and a Position Monitor module for the [Tealstreet](https:/
 | `hotkeys/Scale TP Designer.js` | Popup hotkey — design a scaled TP ladder with live stats |
 | `hotkeys/Auto Breakeven.js` | Popup hotkey — arm an automatic SL-to-entry move at a chosen % |
 | `hotkeys/Trailing SL.js` | Popup hotkey — arm a trailing stop that ratchets behind price |
-| `modules/Position Monitor.js` | Custom module — live position table with funding, risk, close-order coverage |
+| `modules/Position Monitor.js` | Custom module — live position table across every connected account, with funding, risk, close-order coverage |
 | `scripts/` | Utility scripts to focus/launch Tealstreet from Stream Deck |
 | `hotkey-bindings.md` | Full Stream Deck XL key layout and assignments |
-| `ts_api_reference.md` | Tealstreet Custom Module API reference (v2.x) |
+| `ts_api_reference.md` | Tealstreet Custom Module API reference (7.0.6, with migration notes from 3.0.0) |
 
 ---
 
@@ -95,10 +95,10 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 |-----|-------|--------|--------------|
 | `Q` | L Entry | `Market Long.js` | **Swarm market long.** Enters a fixed $100 total position size (notional including leverage — at 50x that's only $2 margin). Sets the symbol to its max available leverage, hard-capped at 50x (a 150x coin gets 50x; a 10x coin gets 10x). The order is split into up to 5 concurrent market buys with randomised weights — fewer if the exchange per-order minimum requires it. No SL or TP is placed automatically — set those manually after entry. All values (`POSITION_USD`, `MAX_LEVERAGE`, slice count) are editable in the CONFIG block at the top of the script. |
 | `W` | L Limits | `Long Limit Scatter.js` | **Limit entry ladder.** Same fixed $100 notional and 50x-capped max leverage as L Entry, split evenly across up to 5 GTC limit buy orders staggered from −0.1% to −0.5% below the current mark price. Each order is individually draggable in Tealstreet after placement — useful for positioning into a support level. |
-| `E` | L Add 10% | `Add 10pct Long.js` | **Scale into long.** Market buys an additional 10% of your current long position size (reduce-only safe). Use to add to a winner without manually calculating a size. |
+| `E` | L Add 10% | `Add 10pct Long.js` | **Scale into long.** Market buys an additional 10% of your current long position size. Use to add to a winner without manually calculating a size. Once the position shows the add, the stop loss is re-placed for the full new size; if the add doesn't show within ~4 s, the old stop stays and a warning toast says so. |
 | `R` | L TP 25% | `Market TP 25pct Long.js` | **Quick partial exit.** Market sells 25% of the long position at the current price (reduce-only — cannot open a new position if flat). Useful for taking quick profit without touching limit orders. |
 | `T` | L TP Sct | `Scatter TPs Long.js` | **TP limit ladder.** Places 5 reduce-only limit sell orders covering 30% of the long position, spread from +0.4% to +0.6% above your average entry price (not the current mark — so the ladder stays anchored to your cost basis). Each order is draggable — set the ladder then slide individual limits to your target levels. |
-| `Z` | L B/E | `Set Breakeven SL Long.js` | **Move SL to breakeven.** Cancels the existing long stop loss and immediately replaces it at your average entry price. Use once a trade is in profit to remove downside risk. |
+| `Z` | L B/E | `Set Breakeven SL Long.js` | **Move SL to breakeven.** Sizes a full-position stop at your average entry price first, then replaces the existing long stop loss with it — if the size can't be worked out, the old stop is left untouched. In hedged mode a stop that would open a short is never cancelled. Use once a trade is in profit to remove downside risk. |
 | `C` | L Cancel | `Cancel Long Limits Keep SL.js` | **Clear entries and TPs, keep SL.** Cancels all open long-side entry limit orders (non-reduce-only buys) and TP limit orders (reduce-only sells), while leaving the stop loss untouched. Use to abort a limit entry or wipe a TP ladder without removing your protection. |
 
 ### Short (right side)
@@ -107,10 +107,10 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 |-----|-------|--------|--------------|
 | `A` | S Entry | `Market Short.js` | **Swarm market short.** Mirrors L Entry — fixed $100 notional, max leverage capped at 50x, split into up to 5 concurrent randomised market sell orders. No SL or TP placed automatically. Same CONFIG block at the top of the script. |
 | `S` | S Limits | `Short Limit Scatter.js` | **Short limit entry ladder.** Fixed $100 notional and 50x-capped max leverage, split across up to 5 GTC limit sell orders from +0.1% to +0.5% above mark. Drag individual orders to your preferred resistance levels after placement. |
-| `D` | S Add 10% | `Add 10pct Short.js` | **Scale into short.** Market sells an additional 10% of your current short position size. |
+| `D` | S Add 10% | `Add 10pct Short.js` | **Scale into short.** Market sells an additional 10% of your current short position size, then re-places the stop for the full size like L Add 10%. |
 | `F` | S TP 25% | `Market TP 25pct Short.js` | **Quick partial exit.** Market buys 25% of the short position (reduce-only) at current price. |
 | `G` | S TP Sct | `Scatter TPs Short.js` | **Short TP limit ladder.** 5 reduce-only limit buy orders covering 30% of the short, spread from −0.4% to −0.6% below your average entry price. Draggable after placement. |
-| `X` | S B/E | `Set Breakeven SL Short.js` | **Move SL to breakeven.** Cancels existing short stop loss and replaces it at entry price. |
+| `X` | S B/E | `Set Breakeven SL Short.js` | **Move SL to breakeven.** Mirrors L B/E: sizes the new stop at entry first, then replaces the short's stop loss. |
 | `V` | S Cancel | `Cancel Short Limits Keep SL.js` | **Clear entries and TPs, keep SL.** Cancels short-side entry limits (non-reduce-only sells) and TP limits (reduce-only buys), preserving the stop loss. |
 
 ### Popup tools (generic — work on the active symbol's position, either side)
@@ -125,9 +125,11 @@ All bindings use **Ctrl + Alt + Shift** as the modifier. No conflicts with Chrom
 
 ## Position Monitor module
 
-A custom React module that runs inside Tealstreet (Custom Module API v2.x). Displays all open positions in a live, sortable, filterable table.
+A custom React module that runs inside Tealstreet (Custom Module API 7.0.6). Displays all open positions from every connected account in a live, sortable, filterable table.
 
 ![Position Monitor module](images/module.png)
+
+**Several accounts.** Every account switched on in Tealstreet gets a card at the top: balance, free margin and margin use, unrealised PnL, today / week, position count, exposure and risk, and a no-SL count. Click a card to focus the summary cards and the table on that account; the **All accounts** card goes back to everything. With more than one account each row carries an account tag, and percentages are taken against that row's own account balance. Clicking a ticker on another account's row also makes that account the active one, because the order form and the hotkeys act on the active account. Accounts other than the active one are read directly every couple of seconds, so it works even where the positions hook only covers the active account.
 
 - **Position** — side, ticker (click to switch the chart to that symbol), live funding rate with daily cost/income, and how long the position has been open with a red **stale** flag on old positions carrying no SL and no TP. A caret collapses the row to a one-line summary; **Compact all / Expand all** sit on the filter bar
 - **Size / % Acct** — position size in the coin (e.g. `0.29 ETH`), notional in USD, exposure as a percentage of balance, and once a position has been trimmed, **how much of its peak size is left** (`25% of peak 0.87 ETH`) — the answer to "what's still running after TP1 and TP2"
@@ -152,12 +154,15 @@ Because the API has no position history, the module keeps its own: when each pos
 
 ## API compatibility
 
-Scripts are written for the **Tealstreet Custom Module API v2.x**. Key points:
+Scripts are written for the **Tealstreet Custom Module API 7.0.6**. Paste a module and save it once in the editor to clear an API-version banner. Key points:
 
-- All modules use `React.createElement` (no JSX) to avoid the `react/jsx-runtime` sync-require issue in v2.x
-- UI components are accessed via `api.antd` (not `api.ui`)
-- Hotkey handlers end with `return Component;`
-- `setLeverage` lives at `api.orders.setLeverage(account, symbol, leverage)` on current desktop builds even though newer docs list it under `api.exchange` — the entry scripts feature-detect both locations, so they work either way
+- All modules use `React.createElement` (no JSX); UI components come from `api.antd`
+- **Sizes:** `position.contracts` is in the base coin, order amounts are in native contracts. Every script converts with the market's `contractSize` (inverse markets use the notional) and refuses to send an unknown or below-one-lot size rather than guess
+- **Stops:** a full-position stop is sized with `utils.preparePositionStopLoss` *before* the old stop is cancelled, so a failure leaves the old stop in place. Stop orders pass `type: OrderType.StopLoss` explicitly
+- **Unknown values are `NaN`** (balances, sizes) — shown as `—`, never treated as 0
+- **Writes go through `api.orders.*`**, including `api.orders.setLeverage(account, symbol, leverage)`; entry scripts set leverage only after the size check passes
+- TWAP `duration` is in **minutes**
+- Hedged mode: a close-side order that isn't reduce-only opens the other side, so the stop-moving hotkeys never cancel it and it never counts as a take-profit
 
 ---
 

@@ -13,6 +13,20 @@ const START_PCT  = 0.4;   // first TP distance above avg entry (%)
 const END_PCT    = 0.6;   // last TP distance above avg entry (%)
 // ─────────────────────────────────────────────────────────────
 
+// Module API 7.0.6: position.contracts is BASE coin; order amounts are the
+// venue's NATIVE contracts. Never `extra.contractsNative || contracts`: when
+// the venue reports no native size that sends base as native. NaN = unknown.
+function nativeSizeOf(pos, market) {
+  if (!pos || !market) return NaN;
+  const source = market.isInverse ? pos.notional : pos.contracts;
+  const sizes = [
+    Math.abs(source) / (market.contractSize || 1),
+    Math.abs(pos.extra?.contractsNative ?? NaN),
+  ].filter(Number.isFinite);
+  // the venue's own figure can be stale, so take the larger
+  return sizes.length ? Math.max.apply(null, sizes) : NaN;
+}
+
 function useHotkeyHandler() {
   const { useActiveSymbol, useActiveAccount } = api.hooks;
   const [activeSymbol] = useActiveSymbol();
@@ -40,10 +54,14 @@ function useHotkeyHandler() {
       const amtStep   = market.precision.amount;
       const minAmt    = market.limits?.amount?.min || 0;
 
-      const posNative   = position.extra?.contractsNative || position.contracts;
+      const posNative   = nativeSizeOf(position, market);
+      if (!(posNative >= amtStep)) {
+        toast.error('Position size unknown on ' + activeSymbol + ' — nothing sent');
+        return;
+      }
       const sliceNative = utils.math.adjust(posNative * (TOTAL_FRAC / N), amtStep);
 
-      if (sliceNative <= 0 || (minAmt && sliceNative < minAmt)) {
+      if (!(sliceNative > 0) || (minAmt && sliceNative < minAmt)) {
         toast.error('TP slice too small — long position may be too small');
         return;
       }
